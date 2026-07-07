@@ -8,7 +8,7 @@ kotlinxSerialization = "1.7.3"
 intelliJPlatform = "2.12.0"
 
 # ---- Networking ----
-okhttp = "4.12.0"
+okhttp = "5.4.0"
 
 # ---- HTML parsing ----
 jsoup = "1.17.2"
