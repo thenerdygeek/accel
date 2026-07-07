@@ -1,0 +1,1333 @@
+import { memo, useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import { Plus, ArrowUp, Square, ChevronDown, Sparkles, Brain, ListChecks, File, Folder, Hash, SquareKanban, Zap, Paperclip } from 'lucide-react';
+import { useChatStore } from '@/stores/chatStore';
+import { DelegationQuestionBanner } from './DelegationQuestionBanner';
+import type { Mention, MentionSearchResult } from '@/bridge/types';
+import {
+  PromptInputActions,
+} from '@/components/ui/prompt-kit/prompt-input';
+import { RichInput, type RichInputHandle } from './RichInput';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuLabel,
+} from '@/components/ui/dropdown-menu';
+import { MentionDropdown, buildMentionFlatItems } from './MentionDropdown';
+import { SkillDropdown } from './SkillDropdown';
+import { TicketDropdown } from './TicketDropdown';
+import { useDropdownKeyboard } from '@/hooks/useDropdownKeyboard';
+import { AttachmentManager, type PendingAttachment } from './AttachmentManager';
+import { useCompressQueue } from './useCompressQueue';
+import { ChipPreview } from './ChipPreview';
+import { DropOverlay } from './DropOverlay';
+import { UsageIndicator } from '@/components/input/UsageIndicator';
+
+// Phase 5: image-attachment defaults. These mirror the Kotlin
+// PluginSettings.State defaults; eventually a settings bridge will push live
+// values, but the user's settings UI only changes them rarely so the static
+// defaults are correct for the first cut. Kotlin runs the same checks
+// server-side, so user customizations still take effect end-to-end.
+/** How long to wait for a ticket-validation reply before giving up. On expiry the
+ *  chip is kept PENDING (never stripped) — only an explicit valid:false removes it. */
+const VALIDATE_TIMEOUT_MS = 5000;
+
+const IMAGE_DEFAULT_SETTINGS = {
+  maxBytes: 5_242_880,
+  // Gateway-verified whitelist (format_lab 2026-05-05). HEIC/HEIF were
+  // dropped from the default because the Sourcegraph gateway rejects them
+  // with event: error frames despite being in Cody's UI list. The Kotlin
+  // PluginSettings default keeps these three in sync; the bridge pushes
+  // user customizations over via __applyImageSettings on settings save.
+  mimeWhitelist: ['image/png', 'image/jpeg', 'image/webp'],
+  maxPerTurn: 2,
+  enabled: false,
+};
+
+// Phase 6 (F-P5-3): the model-list payload pushed by Kotlin's `updateModelList`
+// includes a `vision: boolean` field per model. We cache the most-recent
+// payload in a module-scope singleton so both `<ModelChip>` (which renders
+// the dropdown) and `<InputBar>`'s Send handler (which gates image-bearing
+// turns at Send) can read the same source of truth without lifting state.
+let cachedModelItems: DropdownItem[] = [];
+function rememberModels(items: DropdownItem[]): void {
+  cachedModelItems = items;
+}
+function modelByName(name: string): DropdownItem | undefined {
+  return cachedModelItems.find(m => !m.separator && m.name === name);
+}
+
+// ── Types ──
+
+/**
+ * Multimodal-agent Phase 7 — extends the original 5-field dropdown payload with
+ * `contextWindow` (per-model capacity), `capabilities` (icon strip source), and
+ * `status` (drives the deprecated badge). All new fields are optional so older
+ * Kotlin builds (or stale cached payloads) still render without crashing —
+ * `<ModelPickerRow>` defends against undefined for each.
+ */
+interface DropdownItem {
+  id: string;
+  name: string;
+  provider?: string;
+  thinking?: boolean;
+  vision?: boolean;
+  description?: string;
+  // Phase 7 enrichments — optional so legacy payloads still render.
+  contextWindow?: { maxInputTokens: number; maxUserInputTokens?: number };
+  capabilities?: string[];
+  status?: 'experimental' | 'beta' | 'stable' | 'deprecated' | string;
+  /** When true, renders as a non-interactive section divider with `name` as the label. */
+  separator?: boolean;
+}
+
+/**
+ * Multimodal-agent Phase 7 — single picker row with capacity strip + capability
+ * badges (👁 vision · 🔧 tools · 🧠 reasoning · ⚠ deprecated). Exported so the
+ * vitest suite can render it without going through Radix's portal-mounted
+ * `<DropdownMenuContent>` (which jsdom doesn't fully support).
+ */
+export function ModelPickerRow({ model }: { model: DropdownItem }) {
+  const cap = model.contextWindow;
+  const caps = model.capabilities ?? [];
+  const isDeprecated = model.status === 'deprecated';
+  return (
+    <div className="flex flex-col flex-1 min-w-0">
+      <span className="text-[12px] flex items-center gap-1">
+        <span>{model.name}</span>
+        {caps.includes('vision') && <span title="vision" aria-label="vision">{'\u{1F441}'}</span>}
+        {caps.includes('tools') && <span title="tools" aria-label="tools">{'\u{1F527}'}</span>}
+        {caps.includes('reasoning') && <span title="reasoning" aria-label="reasoning">{'\u{1F9E0}'}</span>}
+        {isDeprecated && <span title="deprecated" aria-label="deprecated" style={{ color: 'var(--warning, #d97706)' }}>{'⚠'}</span>}
+      </span>
+      {cap && (
+        <span className="text-[10px]" style={{ color: 'var(--fg-muted)' }}>
+          {Math.round(cap.maxInputTokens / 1000)}K context
+          {typeof cap.maxUserInputTokens === 'number'
+            ? ` · ${Math.round(cap.maxUserInputTokens / 1000)}K per-message`
+            : ''}
+        </span>
+      )}
+    </div>
+  );
+}
+
+// ── Provider logos (inline SVG, 14×14) ──
+
+const ProviderLogo = memo(function ProviderLogo({ provider, size = 14 }: { provider?: string; size?: number }) {
+  const s = `${size}`;
+  switch (provider?.toLowerCase()) {
+    case 'anthropic':
+      // Source: Simple Icons (CC0) — https://simpleicons.org/?q=anthropic
+      return (
+        <svg width={s} height={s} viewBox="0 0 24 24" fill="currentColor" role="img">
+          <path d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z" />
+        </svg>
+      );
+    case 'openai':
+      // Source: Simple Icons (CC0) — https://simpleicons.org/?q=openai
+      return (
+        <svg width={s} height={s} viewBox="0 0 24 24" fill="currentColor" role="img">
+          <path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z" />
+        </svg>
+      );
+    case 'google':
+      // Source: Simple Icons (CC0) — https://simpleicons.org/?q=google
+      return (
+        <svg width={s} height={s} viewBox="0 0 24 24" fill="currentColor" role="img">
+          <path d="M12.48 10.92v3.28h7.84c-.24 1.84-.853 3.187-1.787 4.133-1.147 1.147-2.933 2.4-6.053 2.4-4.827 0-8.6-3.893-8.6-8.72s3.773-8.72 8.6-8.72c2.6 0 4.507 1.027 5.907 2.347l2.307-2.307C18.747 1.44 16.133 0 12.48 0 5.867 0 .307 5.387.307 12s5.56 12 12.173 12c3.573 0 6.267-1.173 8.373-3.36 2.16-2.16 2.84-5.213 2.84-7.667 0-.76-.053-1.467-.173-2.053H12.48z" />
+        </svg>
+      );
+    default:
+      return <span className="h-[14px] w-[14px] rounded-full shrink-0" style={{ backgroundColor: 'var(--accent)' }} />;
+  }
+});
+
+// ── ModelChip ──
+
+const ModelChip = memo(function ModelChip({
+  model,
+  fallbackReason,
+}: {
+  model: string;
+  /** Non-null when the active model is the result of an automatic fallback. The string is the human-readable reason shown as the chip's tooltip. null = primary model, no indicator. */
+  fallbackReason: string | null;
+}) {
+  const [items, setItems] = useState<DropdownItem[]>([]);
+  const activeItem = useMemo(() => items.find(m => !m.separator && m.name === model), [items, model]);
+  // Tracks when the menu most-recently opened. Radix opens on `pointerdown`
+  // and items select on `pointerup` — a single mouse click fires both, and
+  // when the menu pops up under the cursor the second event lands on a
+  // menu item, accidentally selecting it. We swallow any onSelect that
+  // fires within a short grace period after open. (Radix issue #1658.)
+  const openedAtRef = useRef(0);
+
+  useEffect(() => {
+    (window as any).updateModelList = (json: string) => {
+      try {
+        const parsed = JSON.parse(json) as DropdownItem[];
+        setItems(parsed);
+        // Phase 6 (F-P5-3): mirror to module-scope cache so the Send handler
+        // can read the active model's vision capability without lifting state.
+        rememberModels(parsed);
+      } catch { /* ignore */ }
+    };
+    // Pull on mount: if the initial Kotlin push was lost (timing) or returned empty
+    // (network/auth failure at startup), this recovers the dropdown without an IDE restart.
+    window._requestModelList?.();
+  }, []);
+
+  // Re-pull when the user opens the dropdown and the list is still empty.
+  const handleOpenChange = useCallback((open: boolean) => {
+    if (open) {
+      openedAtRef.current = Date.now();
+      if (items.length === 0) window._requestModelList?.();
+    }
+  }, [items.length]);
+
+  const isFallback = fallbackReason !== null;
+  // Subtle amber indicator when in fallback mode: border tint + Zap icon + tooltip.
+  // Uses existing CSS variables so it adapts to light/dark themes.
+  const fallbackBorderStyle = isFallback
+    ? {
+        borderColor: 'var(--warning, #d97706)',
+        borderWidth: '1px',
+        borderStyle: 'solid' as const,
+      }
+    : undefined;
+  const tooltipText = isFallback
+    ? (fallbackReason || 'Automatic fallback model active')
+    : undefined;
+
+  return (
+    <DropdownMenu onOpenChange={handleOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 gap-1 px-1.5 text-[12px] font-medium whitespace-nowrap"
+          style={fallbackBorderStyle}
+          title={tooltipText}
+        >
+          <ProviderLogo provider={activeItem?.provider} size={12} />
+          <span>{model || 'Model'}</span>
+          {activeItem?.thinking && <Brain className="h-3 w-3 shrink-0" style={{ color: 'var(--accent, #60a5fa)' }} />}
+          {isFallback && (
+            <Zap
+              className="h-3 w-3 shrink-0"
+              style={{ color: 'var(--warning, #d97706)' }}
+              aria-label="Fallback model"
+            />
+          )}
+          <ChevronDown className="h-2.5 w-2.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-[220px]">
+        {items.length === 0
+          ? <div className="px-3 py-2 text-[11px]" style={{ color: 'var(--fg-muted)' }}>No models available</div>
+          : items.map(m => {
+              if (m.separator) {
+                return (
+                  <div key={m.id}>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel className="text-[10px] font-medium px-2 py-1" style={{ color: 'var(--fg-muted)' }}>
+                      {m.name}
+                    </DropdownMenuLabel>
+                  </div>
+                );
+              }
+              return (
+                <DropdownMenuItem
+                  key={m.id}
+                  onSelect={(e) => {
+                    // Radix click-through guard: ignore selections that fire within
+                    // the open-grace period (the same mouse click that opened the
+                    // menu would otherwise auto-select the item under the cursor).
+                    if (Date.now() - openedAtRef.current < 250) {
+                      e.preventDefault();
+                      return;
+                    }
+                    window._changeModel?.(m.id);
+                  }}
+                  className="gap-2"
+                  style={m.name === model ? { backgroundColor: 'var(--hover-overlay-strong, rgba(255,255,255,0.08))' } : undefined}>
+                  <ProviderLogo provider={m.provider} />
+                  <ModelPickerRow model={m} />
+                </DropdownMenuItem>
+              );
+            })
+        }
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+});
+
+// ── PlanChip ──
+
+const PlanChip = memo(function PlanChip({ active }: { active: boolean }) {
+  const togglePlan = useCallback(() => {
+    // Toggle locally for immediate feedback, then notify Kotlin
+    const store = useChatStore.getState();
+    const newMode = active ? 'agent' : 'plan';
+    store.setInputMode?.(newMode as any);
+    window._togglePlanMode?.(!active);
+  }, [active]);
+
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="h-7 gap-1 px-1.5 text-[12px] font-medium"
+      style={{
+        color: active ? 'var(--accent, #60a5fa)' : undefined,
+        backgroundColor: active ? 'var(--hover-overlay-strong, rgba(255,255,255,0.05))' : undefined,
+      }}
+      onClick={togglePlan}
+      title={active ? 'Disable plan mode' : 'Enable plan mode'}
+    >
+      <ListChecks className="h-3 w-3" />
+      Plan
+    </Button>
+  );
+});
+
+// ── SkillsChip ──
+
+const SkillsChip = memo(function SkillsChip() {
+  // Read skills from chatStore (populated by jcef-bridge.ts updateSkillsList)
+  // DO NOT override window.updateSkillsList here — that would break the
+  // bridge function which updates chatStore.skillsList for SkillDropdown
+  const items = useChatStore(s => s.skillsList);
+  // Same Radix click-through guard as ModelChip — see Radix-ui issue #1658.
+  const openedAtRef = useRef(0);
+  const handleOpenChange = useCallback((open: boolean) => {
+    if (open) openedAtRef.current = Date.now();
+  }, []);
+
+  if (items.length === 0) return null;
+
+  return (
+    <DropdownMenu onOpenChange={handleOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="sm" className="h-7 gap-1 px-1.5 text-[12px] font-medium">
+          <Sparkles className="h-2.5 w-2.5" />
+          Skills
+          <ChevronDown className="h-2.5 w-2.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-[240px]">
+        {items.map(s => (
+          <DropdownMenuItem
+            key={s.name}
+            onSelect={(e) => {
+              if (Date.now() - openedAtRef.current < 250) {
+                e.preventDefault();
+                return;
+              }
+              window._activateSkill?.(s.name);
+            }}
+          >
+            <div className="flex flex-col">
+              <span className="text-[12px]">/{s.name}</span>
+              {s.description && <span className="text-[11px]" style={{ color: 'var(--fg-muted)' }}>{s.description}</span>}
+            </div>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+});
+
+// ── MoreChip ──
+
+const MoreChip = memo(function MoreChip() {
+  const actions = [
+    { label: 'New conversation', action: () => window._newChat?.() },
+    { label: 'Settings', action: () => window._openSettings?.() },
+  ];
+  // Same Radix click-through guard as ModelChip / SkillsChip.
+  const openedAtRef = useRef(0);
+  const handleOpenChange = useCallback((open: boolean) => {
+    if (open) openedAtRef.current = Date.now();
+  }, []);
+
+  return (
+    <DropdownMenu onOpenChange={handleOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="sm" className="h-7 px-1.5 text-[12px] font-medium">
+          <span className="text-[15px] leading-none tracking-[2px]">&middot;&middot;&middot;</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-[180px]">
+        {actions.map(item => (
+          <DropdownMenuItem
+            key={item.label}
+            onSelect={(e) => {
+              if (Date.now() - openedAtRef.current < 250) {
+                e.preventDefault();
+                return;
+              }
+              item.action();
+            }}
+          >
+            {item.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+});
+
+// ── InputBarContent (inside PromptInput context) ──
+
+interface InputBarContentProps {
+  showMentions: boolean;
+  showSkills: boolean;
+  showTickets: boolean;
+  mentionQuery: string;
+  mentionLoading: boolean;
+  skillQuery: string;
+  ticketQuery: string;
+  busy: boolean;
+  steeringMode: boolean;
+  locked: boolean;
+  planActive: boolean;
+  model: string;
+  modelFallbackReason: string | null;
+  richInputRef: React.RefObject<RichInputHandle>;
+  onMentionSelect: (result: MentionSearchResult) => void;
+  onSkillSelect: (skillName: string) => void;
+  onTicketSelect: (result: MentionSearchResult) => void;
+  onDismissMentions: () => void;
+  onSend: () => void;
+  onStop: () => void;
+  onTriggerInsert: (char: '@' | '/' | '#') => void;
+  onRichInputChange: (text: string, trigger: { type: '@' | '#' | '/'; query: string } | null) => void;
+  onPastedTickets: (tickets: Array<{ key: string; chipId: string }>) => void;
+  canSend: boolean;
+  // Keyboard navigation props (passed down from InputBar which owns the hook)
+  dropdownKeyDown: (e: React.KeyboardEvent) => boolean;
+  mentionSelectedIndex: number;
+  setMentionSelectedIndex: (i: number) => void;
+  mentionListRef: React.RefObject<HTMLDivElement>;
+  ticketSelectedIndex: number;
+  setTicketSelectedIndex: (i: number) => void;
+  ticketListRef: React.RefObject<HTMLDivElement>;
+  onTicketResultsChange: (results: MentionSearchResult[], forQuery: string) => void;
+  skillSelectedIndex: number;
+  setSkillSelectedIndex: (i: number) => void;
+  skillListRef: React.RefObject<HTMLDivElement>;
+  // Phase 5: image-attachment props (only those InputBarContent itself uses)
+  onPasteImage: (file: File) => Promise<boolean>;
+}
+
+function InputBarContent({
+  showMentions,
+  showSkills,
+  showTickets,
+  mentionQuery,
+  mentionLoading,
+  skillQuery,
+  ticketQuery,
+  busy,
+  steeringMode,
+  locked,
+  planActive,
+  model,
+  modelFallbackReason,
+  richInputRef,
+  onMentionSelect,
+  onSkillSelect,
+  onTicketSelect,
+  onDismissMentions,
+  onSend,
+  onStop,
+  onTriggerInsert,
+  onRichInputChange,
+  onPastedTickets,
+  canSend,
+  dropdownKeyDown,
+  mentionSelectedIndex,
+  setMentionSelectedIndex,
+  mentionListRef,
+  ticketSelectedIndex,
+  setTicketSelectedIndex,
+  ticketListRef,
+  onTicketResultsChange,
+  skillSelectedIndex,
+  setSkillSelectedIndex,
+  skillListRef,
+  onPasteImage,
+}: InputBarContentProps) {
+  // Focus on trigger from store
+  const focusTrigger = useChatStore(s => s.focusInputTrigger);
+  // Compaction in progress — used ONLY for the placeholder hint and to suppress
+  // the ghost-text suggestion below. Bug 3: it no longer disables the input —
+  // the chat stays typeable during auto-compaction and a Send enqueues as USER
+  // steering (drained after the LLM-summary round-trip completes).
+  const compacting = useChatStore(s => s.compactionState.active);
+  // Ghost-text hint from the most recent attempt_completion's nextStep field.
+  // Rendered as faded placeholder text by RichInput when the input is empty;
+  // Right Arrow promotes it to real input via handleAcceptHint below.
+  const nextStepHint = useChatStore(s => s.nextStepHint);
+  const clearNextStepHint = useChatStore(s => s.clearNextStepHint);
+  // The ghost-text suggestion is suppressed while the agent is compacting /
+  // busy-non-steering / replay-locked: a next-step hint is only meaningful at
+  // an idle turn boundary, and showing a stale one mid-run is confusing. (Bug 3:
+  // the input itself stays typeable in these states — only `locked` blocks it.)
+  const hintActive = !!nextStepHint && !compacting && !(busy && !steeringMode) && !locked;
+  const handleAcceptHint = useCallback(() => {
+    if (!nextStepHint) return;
+    // #12: setText now fires onChange internally, so hasText updates and the
+    // Send button enables — previously setText was silent and the accepted hint
+    // left the Send button disabled until the user typed another character.
+    richInputRef.current?.setText(nextStepHint);
+    clearNextStepHint();
+    richInputRef.current?.focus();
+  }, [nextStepHint, clearNextStepHint, richInputRef]);
+  // Same Radix click-through guard as the standalone chips. Used by the +
+  // (Plus) menu below.
+  const plusOpenedAtRef = useRef(0);
+  const handlePlusOpenChange = useCallback((open: boolean) => {
+    if (open) plusOpenedAtRef.current = Date.now();
+  }, []);
+  const guardedSelect = useCallback((action: () => void) => (e: Event) => {
+    if (Date.now() - plusOpenedAtRef.current < 250) {
+      e.preventDefault();
+      return;
+    }
+    action();
+  }, []);
+  useEffect(() => {
+    if (focusTrigger > 0) richInputRef.current?.focus();
+  }, [focusTrigger, richInputRef]);
+
+  return (
+    <>
+      {/* Mention dropdown (@ files/folders/symbols) — floats above */}
+      {showMentions && (
+        <MentionDropdown
+          query={mentionQuery}
+          loading={mentionLoading}
+          onSelect={onMentionSelect}
+          onDismiss={onDismissMentions}
+          selectedIndex={mentionSelectedIndex}
+          setSelectedIndex={setMentionSelectedIndex}
+          listRef={mentionListRef}
+        />
+      )}
+
+      {/* Skill dropdown (/ skills) — floats above */}
+      {showSkills && (
+        <SkillDropdown
+          query={skillQuery}
+          onSelect={onSkillSelect}
+          onDismiss={onDismissMentions}
+          selectedIndex={skillSelectedIndex}
+          setSelectedIndex={setSkillSelectedIndex}
+          listRef={skillListRef}
+        />
+      )}
+
+      {/* Ticket dropdown (# tickets) — floats above */}
+      {showTickets && (
+        <TicketDropdown
+          query={ticketQuery}
+          onSelect={onTicketSelect}
+          onDismiss={onDismissMentions}
+          selectedIndex={ticketSelectedIndex}
+          setSelectedIndex={setTicketSelectedIndex}
+          listRef={ticketListRef}
+          onResultsChange={onTicketResultsChange}
+        />
+      )}
+
+      {/* Steering mode indicator */}
+      {busy && steeringMode && (
+        <div
+          className="text-xs px-3 pt-2 pb-0 flex items-center gap-1.5"
+          style={{ color: 'var(--fg-muted)' }}
+        >
+          <span style={{ color: 'var(--accent-blue, #60a5fa)', fontSize: '8px' }}>&#9650;</span>
+          <span>Type to steer — message arrives after current step</span>
+        </div>
+      )}
+
+      {/* Rich contenteditable input — chips render inline with text */}
+      <div className="px-3 pt-2 pb-1">
+        <RichInput
+          ref={richInputRef}
+          placeholder={
+            compacting ? 'Compacting context...' :
+            busy && steeringMode ? 'Steer the agent...' :
+            'Ask anything... (@ context, # ticket, / skill)'
+          }
+          hint={hintActive ? `${nextStepHint} ▶` : null}
+          onAcceptHint={handleAcceptHint}
+          // Bug 3: the chat input is ALWAYS typeable except during the brief
+          // session-replay/time-travel restore (`locked`). `compacting` and
+          // `busy && !steeringMode` were dropped from this predicate — a Send
+          // in those states enqueues as USER steering instead of being blocked,
+          // so the input can never strand un-typeable. `locked` is included in
+          // the clearChat/resume self-heal so it can never latch permanently.
+          disabled={locked}
+          onSubmit={onSend}
+          onChange={onRichInputChange}
+          onEscape={onDismissMentions}
+          onDropdownKeyDown={dropdownKeyDown}
+          onPastedTickets={onPastedTickets}
+          onPasteImage={onPasteImage}
+        />
+      </div>
+
+      {/* Action row */}
+      <PromptInputActions className="justify-between px-2 pb-2 pt-0.5">
+        {/* Left: + · Model · Plan · ··· */}
+        <div className="flex items-center gap-0.5">
+          {/* + button: picker for File, Folder, Symbol, Skill */}
+          <DropdownMenu onOpenChange={handlePlusOpenChange}>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="h-7 w-7" title="Add context or skill" aria-label="Add context or skill">
+                <Plus className="h-3.5 w-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" side="top" className="min-w-[180px]">
+              <DropdownMenuItem onSelect={guardedSelect(() => onTriggerInsert('@'))}>
+                <File className="size-3.5" style={{ color: 'var(--accent-read, #3b82f6)' }} />
+                <span>File</span>
+                <span className="ml-auto text-[10px]" style={{ color: 'var(--fg-muted)' }}>@</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={guardedSelect(() => onTriggerInsert('@'))}>
+                <Folder className="size-3.5" style={{ color: 'var(--accent-read, #3b82f6)' }} />
+                <span>Folder</span>
+                <span className="ml-auto text-[10px]" style={{ color: 'var(--fg-muted)' }}>@</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={guardedSelect(() => onTriggerInsert('@'))}>
+                <Hash className="size-3.5" style={{ color: 'var(--accent-search, #a78bfa)' }} />
+                <span>Symbol</span>
+                <span className="ml-auto text-[10px]" style={{ color: 'var(--fg-muted)' }}>@</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={guardedSelect(() => onTriggerInsert('#'))}>
+                <SquareKanban className="size-3.5" style={{ color: 'var(--accent-read, #3b82f6)' }} />
+                <span>Ticket</span>
+                <span className="ml-auto text-[10px]" style={{ color: 'var(--fg-muted)' }}>#</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={guardedSelect(() => onTriggerInsert('/'))}>
+                <Sparkles className="size-3.5" style={{ color: 'var(--accent-edit, #f59e0b)' }} />
+                <span>Skill</span>
+                <span className="ml-auto text-[10px]" style={{ color: 'var(--fg-muted)' }}>/</span>
+              </DropdownMenuItem>
+              {/* JVM-native file picker — invoked via _pickAttachment bridge so
+                  the IntelliJ FileChooser opens instead of an HTML input dialog
+                  (JCEF does not bridge HTML file dialogs to the OS). Always
+                  shown regardless of visual-support setting; the JVM side
+                  enforces image-vs-file caps independently. */}
+              <DropdownMenuItem onSelect={guardedSelect(() => (window as any)._pickAttachment?.())}>
+                <Paperclip className="size-3.5" style={{ color: 'var(--accent-edit, #f59e0b)' }} />
+                <span>Attach file…</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <ModelChip model={model} fallbackReason={modelFallbackReason} />
+          <PlanChip active={planActive} />
+          <SkillsChip />
+          <MoreChip />
+        </div>
+
+        {/* Right: Stop · Send */}
+        <div className="flex items-center gap-1.5">
+          {busy && (
+            <Button
+              variant="destructive"
+              size="icon"
+              className="h-7 w-7 rounded-full"
+              onClick={onStop}
+              title="Stop"
+              aria-label="Stop"
+            >
+              <Square className="h-2.5 w-2.5" fill="currentColor" />
+            </Button>
+          )}
+
+          <Button
+            size="icon"
+            className="h-7 w-7 rounded-full"
+            onClick={onSend}
+            disabled={!canSend}
+            title="Send (Enter)"
+            aria-label="Send (Enter)"
+            style={{
+              backgroundColor: canSend ? 'var(--fg)' : undefined,
+              color: canSend ? 'var(--bg)' : undefined,
+            }}
+          >
+            <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.5} />
+          </Button>
+        </div>
+      </PromptInputActions>
+    </>
+  );
+}
+
+// ── InputBar ──
+
+export const InputBar = memo(function InputBar() {
+  const inputState = useChatStore(s => s.inputState);
+  const busy = useChatStore(s => s.busy);
+  const richInputRef = useRef<RichInputHandle>(null);
+
+  const [hasText, setHasText] = useState(false);
+  const [showMentions, setShowMentions] = useState(false);
+  const [showSkills, setShowSkills] = useState(false);
+  const [showTickets, setShowTickets] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [skillQuery, setSkillQuery] = useState('');
+  const [ticketQuery, setTicketQuery] = useState('');
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  // Mirrors IMAGE_DEFAULT_SETTINGS.enabled; updated live via __applyImageSettings
+  // so the paperclip is hidden and drag-drop is inert without a page reload.
+  const [imageEnabled, setImageEnabled] = useState(IMAGE_DEFAULT_SETTINGS.enabled);
+
+  // Phase 5/v1.1: oversize-image confirmation modal state. The
+  // AttachmentManager calls `confirmCompress(...)` when a file exceeds the
+  // configured cap; that promise resolves when the user clicks Compress (true)
+  // or Cancel (false). Cancel aborts the entire attach — no upload, no chip.
+  // Bug #7: prompts are SERIALIZED via a queue so a second oversize attach while
+  // the first prompt is open no longer orphans the first promise.
+  const compress = useCompressQueue();
+
+  // Phase 5: AttachmentManager owns the pending image list. We construct it
+  // once per InputBar mount; the manager's `onChange` flips local state so
+  // ChipPreview re-renders. `toast` flows into the existing chatStore toast
+  // surface so attach/upload errors share visual treatment with everything
+  // else.
+  const attachmentManagerRef = useRef<AttachmentManager | null>(null);
+  if (attachmentManagerRef.current === null) {
+    attachmentManagerRef.current = new AttachmentManager(
+      IMAGE_DEFAULT_SETTINGS,
+      () => setAttachments(attachmentManagerRef.current!.list()),
+      (msg, type = 'info') => {
+        const durationMs = type === 'error' ? 6000 : 3000;
+        useChatStore.getState().showToast(msg, type, durationMs);
+      },
+      (originalKB, capKB, filename) => compress.request(originalKB, capKB, filename),
+    );
+  }
+
+  // Phase 7 followup F-P5-2 / F-P6-1 — wire the global hook the bridge uses
+  // to push fresh PluginSettings into the AttachmentManager singleton when the
+  // user clicks Apply on the Settings dialog. Mounted once per InputBar
+  // (component re-mounts only on full page reload).
+  useEffect(() => {
+    (window as any).__applyImageSettings = (json: string) => {
+      console.log('[multimodal:attach] __applyImageSettings: received payload from Kotlin:', json);
+      try {
+        const parsed = JSON.parse(json);
+        const next = {
+          maxBytes: typeof parsed.maxBytes === 'number' ? parsed.maxBytes : IMAGE_DEFAULT_SETTINGS.maxBytes,
+          mimeWhitelist: Array.isArray(parsed.mimeWhitelist) ? parsed.mimeWhitelist : IMAGE_DEFAULT_SETTINGS.mimeWhitelist,
+          maxPerTurn: typeof parsed.maxPerTurn === 'number' ? parsed.maxPerTurn : IMAGE_DEFAULT_SETTINGS.maxPerTurn,
+          enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : IMAGE_DEFAULT_SETTINGS.enabled,
+        };
+        console.log('[multimodal:attach] __applyImageSettings: applying', next);
+        attachmentManagerRef.current?.updateSettings(next);
+        // Mirror enabled state into React so the attach button and drag-drop
+        // gate react immediately without waiting for the next settings push.
+        setImageEnabled(next.enabled);
+      } catch (e) {
+        console.warn('[multimodal:attach] __applyImageSettings: malformed JSON', e);
+      }
+    };
+    // Trigger an initial pull on mount in case Kotlin already has fresher
+    // values than the static defaults the manager was constructed with.
+    (window as any).workflowAgent?.refreshImageSettings?.();
+
+    // _addAttachmentChip — pushed by Kotlin's AttachmentIngestService after the
+    // JVM stores bytes for a picker/drop attachment. Only metadata crosses the
+    // bridge; bytes live on disk. Dedup is handled by AttachmentManager.
+    (window as any)._addAttachmentChip = (meta: any) => {
+      try {
+        const m = typeof meta === 'string' ? JSON.parse(meta) : meta;
+        attachmentManagerRef.current?.addExternalChip(m);
+      } catch (e) { console.warn('[multimodal:attach] _addAttachmentChip: bad payload', e); }
+    };
+
+    return () => {
+      delete (window as any).__applyImageSettings;
+      delete (window as any)._addAttachmentChip;
+    };
+  }, []);
+
+  const handleRemoveAttachment = useCallback((sha256: string) => {
+    attachmentManagerRef.current?.remove(sha256);
+  }, []);
+
+  const handlePasteImage = useCallback(async (file: File): Promise<boolean> => {
+    // When visual support is disabled, decline the paste so the caller falls
+    // back to the contenteditable's native handler (text paste). The deeper
+    // AttachmentManager.attachFile check still rejects the file, but doing it
+    // here as well prevents the paste from silently disappearing — returning
+    // false tells RichInput to NOT preventDefault.
+    if (!imageEnabled) return false;
+    if (!attachmentManagerRef.current) return false;
+    const result = await attachmentManagerRef.current.attachFile(file);
+    return result !== null;
+  }, [imageEnabled]);
+
+  // ── Flat item lists for keyboard navigation ──
+  // MentionDropdown manages its own filtered list internally, so we keep a
+  // parallel copy here for the hook. Ticket and Skill dropdowns expose items
+  // via state/store respectively.
+  const mentionResults = useChatStore(s => s.mentionResults);
+  const mentionResultsQuery = useChatStore(s => s.mentionResultsQuery);
+  const skillsList = useChatStore(s => s.skillsList);
+
+  // Flat mention items for keyboard navigation. Shares buildMentionFlatItems with
+  // MentionDropdown's visible list so arrow-key indices line up EXACTLY with what
+  // the user sees — a single source of truth instead of two hand-kept-in-sync
+  // copies (Bug 1 Defect 4).
+  const flatMentionItems = useMemo(
+    () => buildMentionFlatItems(mentionResults, mentionResultsQuery, mentionQuery),
+    [mentionResults, mentionResultsQuery, mentionQuery],
+  );
+
+  // First-open guard (Bug 1 Fix 3): on the very first @ — before ANY open-tabs reply
+  // has landed — mentionResultsQuery === mentionQuery === '' can't distinguish "just
+  // opened, still fetching" from "no matches", so the popup flashed "No results found."
+  // and Enter submitted. Treat the window from dropdown-open until the first bridge
+  // reply as loading. After the first-ever reply, mentionResultsQuery holds a real
+  // query and the staleness check below covers every later open on its own.
+  const [awaitingFirstMentionReply, setAwaitingFirstMentionReply] = useState(false);
+  const prevShowMentionsRef = useRef(false);
+  useEffect(() => {
+    if (showMentions && !prevShowMentionsRef.current) setAwaitingFirstMentionReply(true);
+    prevShowMentionsRef.current = showMentions;
+  }, [showMentions]);
+  useEffect(() => {
+    // receiveMentionResults installs a fresh array on every reply → identity change
+    // here means the awaited reply for this open has landed.
+    setAwaitingFirstMentionReply(false);
+  }, [mentionResults]);
+
+  // In-flight signal for the @ mention list — true while Kotlin's echoed results
+  // query lags the current query (debounce + bridge round-trip) OR we're still
+  // awaiting the first reply after opening. Passed to the keyboard hook so Enter
+  // during that window waits instead of submitting (Bug 1 Defect 2/3 + Fix 3).
+  const mentionLoading = (mentionResultsQuery !== mentionQuery) || awaitingFirstMentionReply;
+
+  // Flat skill items (same order as SkillDropdown renders)
+  const flatSkillItems = useMemo(() => {
+    if (!mentionQuery && !skillQuery) return skillsList;
+    return skillQuery
+      ? skillsList.filter(s =>
+          s.name.toLowerCase().includes(skillQuery.toLowerCase()) ||
+          s.description?.toLowerCase().includes(skillQuery.toLowerCase())
+        )
+      : skillsList;
+  }, [skillsList, skillQuery, mentionQuery]);
+
+  // Ticket items live inside TicketDropdown state — we sync via a ref. We also track
+  // the query those items correspond to so Enter can WAIT while a ticket search is
+  // in-flight instead of falling through and submitting the message (Bug 1 Defect 3,
+  // the incomplete-key-`#PROJ`-plus-Enter case) — mirrors the mention side.
+  const [ticketItems, setTicketItems] = useState<MentionSearchResult[]>([]);
+  const [ticketItemsQuery, setTicketItemsQuery] = useState('');
+  const ticketLoading = ticketItemsQuery !== ticketQuery;
+
+  // ── Keyboard navigation hooks (one per dropdown) ──
+
+  const handleDismiss = useCallback(() => {
+    setShowMentions(false); setShowSkills(false); setShowTickets(false);
+    setMentionQuery(''); setSkillQuery(''); setTicketQuery('');
+    // #20: Escape / dismiss must also cancel an in-progress typed #ticket,
+    // otherwise the null-trigger auto-chip path or handleSend would still commit
+    // it as a ghost mention after the user explicitly dismissed.
+    prevTicketQueryRef.current = '';
+  }, []);
+
+  const mentionKbd = useDropdownKeyboard({
+    items: flatMentionItems,
+    onSelect: (result) => handleMentionSelect(result),
+    onDismiss: handleDismiss,
+    isOpen: showMentions,
+    // Wait (don't submit) while the @ result list is still in-flight; reset the
+    // highlight only when the query changes, not on every async refresh.
+    loading: mentionLoading,
+    resetKey: mentionQuery,
+  });
+
+  const skillKbd = useDropdownKeyboard({
+    items: flatSkillItems.map(s => s.name),
+    onSelect: (skillName) => handleSkillSelect(skillName),
+    onDismiss: handleDismiss,
+    isOpen: showSkills,
+    resetKey: skillQuery,
+  });
+
+  const ticketKbd = useDropdownKeyboard({
+    items: ticketItems,
+    onSelect: (result) => handleTicketSelect(result),
+    onDismiss: handleDismiss,
+    isOpen: showTickets,
+    // Enter/Tab on an empty ticket list eagerly chips a well-formed typed key
+    // instead of submitting the message; arrow arm defined below (forward ref via
+    // arrow, same pattern as onSelect).
+    onEmptyConfirm: () => handleTicketEmptyConfirm(),
+    // Wait (don't submit) while the ticket search is in-flight — covers an INCOMPLETE
+    // key (#PROJ) + Enter during the ~200ms debounce window (complete keys are chipped
+    // via onEmptyConfirm above).
+    loading: ticketLoading,
+    resetKey: ticketQuery,
+  });
+
+  // Unified handler forwarded from RichInput keydown.
+  // Delegates to whichever dropdown is open.
+  const dropdownKeyDown = useCallback((e: React.KeyboardEvent): boolean => {
+    if (showMentions) return mentionKbd.handleKeyDown(e);
+    if (showSkills)   return skillKbd.handleKeyDown(e);
+    if (showTickets)  return ticketKbd.handleKeyDown(e);
+    return false;
+  }, [showMentions, showSkills, showTickets, mentionKbd, skillKbd, ticketKbd]);
+
+  const prevTicketQueryRef = useRef('');
+
+  // RichInput change handler — detects @, #, / triggers
+  const handleRichInputChange = useCallback((_text: string, trigger: { type: '@' | '#' | '/'; query: string } | null) => {
+    setHasText(_text.length > 0);
+    if (trigger) {
+      if (trigger.type === '@') {
+        setShowMentions(true); setShowSkills(false); setShowTickets(false);
+        setMentionQuery(trigger.query);
+      } else if (trigger.type === '#') {
+        setShowTickets(true); setShowMentions(false); setShowSkills(false);
+        setTicketQuery(trigger.query);
+        prevTicketQueryRef.current = trigger.query;
+      } else {
+        setShowSkills(true); setShowMentions(false); setShowTickets(false);
+        setSkillQuery(trigger.query);
+      }
+    } else {
+      // Trigger just ended (e.g. user pressed space). If the just-typed # query is a
+      // well-formed ticket key, chip it + validate. Clear prevTicketQueryRef BEFORE
+      // chipping — insertChip → fireChange re-enters this callback, and a stale ref
+      // there would launch a duplicate validateTicket (orphaned 5s timeout).
+      const prevQuery = prevTicketQueryRef.current;
+      prevTicketQueryRef.current = '';
+      chipTypedTicket(prevQuery);
+      setShowMentions(false); setShowSkills(false); setShowTickets(false);
+      setMentionQuery(''); setSkillQuery(''); setTicketQuery('');
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Validate a manually-typed ticket key asynchronously with 5s timeout.
+  // On failure/timeout: strip the chip and leave raw #KEY text so LLM can self-fetch via tools.
+  // `chipId` targets the exact chip created for this key — a same-label chip of a
+  // different type (e.g. a file literally named like the ticket) is never touched.
+  const validateTicket = useCallback((ticketKey: string, chipId: string) => {
+    const callbackKey = `__validateTicket_${chipId}`;
+    let resolved = false;
+    console.log('[Mention] validateTicket: starting validation for', ticketKey);
+
+    // Safety cleanup: if no reply lands within the window, STOP waiting but KEEP the
+    // chip pending. A slow Jira bridge must never strip a ticket the user actually
+    // typed — the chip is removed ONLY on an explicit valid:false reply below (Bug 1
+    // Defect 6). The key still ships as a mention, so the LLM can self-fetch.
+    const timeoutId = setTimeout(() => {
+      if (resolved) return;
+      resolved = true;
+      delete (window as any)[callbackKey];
+      console.warn('[Mention] validateTicket: timeout for', ticketKey, '— keeping chip pending');
+    }, VALIDATE_TIMEOUT_MS);
+
+    (window as any)[callbackKey] = (json: string) => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timeoutId);
+      delete (window as any)[callbackKey];
+      try {
+        const result = JSON.parse(json);
+        if (result.valid) {
+          richInputRef.current?.updateChipStatus(chipId, 'valid', `${ticketKey}: ${result.summary}`);
+        } else {
+          // Explicit invalid — strip chip, leave raw #KEY text for the LLM to handle.
+          richInputRef.current?.removeChipById?.(chipId);
+        }
+      } catch {
+        // A malformed reply is NOT an explicit invalid — keep the chip pending
+        // rather than stripping a possibly-valid ticket.
+      }
+    };
+
+    // Call Kotlin bridge to validate — if bridge not available, keep chip as pending
+    // (the ticket key will still be sent as a mention; LLM can self-fetch via tools)
+    if (window._validateTicket) {
+      window._validateTicket(ticketKey, callbackKey);
+    } else {
+      resolved = true;
+      clearTimeout(timeoutId);
+      delete (window as any)[callbackKey];
+      // Don't remove the chip — leave it pending so the user sees their ticket reference
+    }
+  }, []);
+
+  // Handle ticket keys found in pasted text — validate each one by its chip id
+  const handlePastedTickets = useCallback((tickets: Array<{ key: string; chipId: string }>) => {
+    for (const { key, chipId } of tickets) {
+      validateTicket(key, chipId);
+    }
+  }, [validateTicket]);
+
+  // Chip a locally well-formed typed ticket key (#KEY-123) at the caret and kick off
+  // async validation. Shared by the space-ends-trigger path and the Enter-in-empty-
+  // dropdown path so both create the chip identically. No-ops on a non-key so partial
+  // input is left as plain text. Callers must clear prevTicketQueryRef BEFORE calling
+  // (insertChip → fireChange re-enters handleRichInputChange).
+  const chipTypedTicket = useCallback((rawKey: string): boolean => {
+    if (!rawKey || !/^[A-Za-z][A-Za-z0-9]+-\d+$/.test(rawKey)) return false;
+    const key = rawKey.toUpperCase();
+    const mention: Mention = { type: 'ticket', label: key, path: key };
+    const chipId = richInputRef.current?.insertChip(mention, '#', 'pending');
+    if (chipId) validateTicket(key, chipId);
+    // Honest result: insertChip returns '' when the caret can't be resolved. Reporting
+    // a false success let the Enter path preventDefault into a silent no-op (Bug 1 —
+    // the "press Enter twice" symptom). Callers key their swallow/submit decision on this.
+    return !!chipId;
+  }, [validateTicket]);
+
+  // Eager-confirm handler for the ticket dropdown: on Enter/Tab while the result list
+  // is empty (async search still in-flight OR no match), chip a locally well-formed
+  // typed key instead of letting Enter submit the message (Bug 1 Defect 3). Returns
+  // true when it chipped — the keyboard hook then swallows the key.
+  const handleTicketEmptyConfirm = useCallback((): boolean => {
+    const q = prevTicketQueryRef.current;
+    if (!/^[A-Za-z][A-Za-z0-9]+-\d+$/.test(q)) return false; // not a key → let the hook wait/dismiss
+    prevTicketQueryRef.current = '';
+    const chipped = chipTypedTicket(q);
+    if (chipped) {
+      setShowTickets(false); setTicketQuery(''); setTicketItems([]);
+    } else {
+      // Insert genuinely failed (caret unresolvable) — restore the pending query so the
+      // hook falls through to wait-while-loading, and Send-time recovery can still ship it.
+      prevTicketQueryRef.current = q;
+    }
+    return chipped;
+  }, [chipTypedTicket]);
+
+  const handleMentionSelect = useCallback((result: MentionSearchResult) => {
+    const mention: Mention = { type: result.type, label: result.label, path: result.path, icon: result.icon };
+    (richInputRef.current as any)?.insertChip?.(mention, '@');
+    setShowMentions(false); setMentionQuery('');
+  }, []);
+
+  const handleTicketSelect = useCallback((result: MentionSearchResult) => {
+    // Clear prevTicketQueryRef BEFORE insertChip — same pattern as the null-trigger path in
+    // handleRichInputChange. insertChip fires fireChange() synchronously, which re-invokes
+    // handleRichInputChange. If prevTicketQueryRef still holds the typed query, that recursive
+    // call sees a full ticket key and launches a duplicate validateTicket that removes the
+    // just-selected chip on validation failure or 5s timeout.
+    prevTicketQueryRef.current = '';
+    const mention: Mention = { type: 'ticket', label: result.label, path: result.path, icon: result.icon };
+    console.log('[Mention] handleTicketSelect: inserting chip', result.label, 'path=', result.path);
+    richInputRef.current?.insertChip(mention, '#', 'valid');
+    setShowTickets(false); setTicketQuery('');
+    setTicketItems([]);
+  }, []);
+
+  const handleSkillSelect = useCallback((skillName: string) => {
+    const mention: Mention = { type: 'skill', label: skillName, path: skillName };
+    richInputRef.current?.insertChip(mention, '/');
+    setShowSkills(false); setSkillQuery('');
+  }, []);
+
+  const handleSend = useCallback(async () => {
+    const ri = richInputRef.current;
+    if (!ri) return;
+    const text = ri.getText();
+    const mentions = ri.getMentions();
+    // #2 fix: a #ticket the user TYPED but never confirmed (no trailing space and
+    // no dropdown selection) was never chipped, so getMentions misses it and it
+    // would ship as literal text. Record it as a ticket mention here. We push the
+    // mention (rather than insertChip) because clicking the Send button blurs the
+    // editor, which would break caret-based chip insertion.
+    const pendingTicketQuery = prevTicketQueryRef.current;
+    prevTicketQueryRef.current = '';
+    if (
+      pendingTicketQuery &&
+      /^[A-Za-z][A-Za-z0-9]+-\d+$/.test(pendingTicketQuery) &&
+      !mentions.some(m => m.label === pendingTicketQuery.toUpperCase())
+    ) {
+      const key = pendingTicketQuery.toUpperCase();
+      mentions.push({ type: 'ticket', label: key, path: key });
+    }
+    const pending = attachmentManagerRef.current?.list() ?? [];
+    console.log('[Mention] handleSend: text=', JSON.stringify(text.slice(0, 80)), 'mentions=', JSON.stringify(mentions), 'attachments=', pending.length);
+    if (!text.trim() && mentions.length === 0 && pending.length === 0) return;
+    const state = useChatStore.getState();
+    // Bug 3: `locked` is the ONLY hard block on Send. It is set solely by
+    // session replay/time-travel restore (prepareForReplay) and cleared when
+    // the restore completes (plus the clearChat/resume self-heal), so it can
+    // never strand permanently. A Send while `busy` (or compacting) is NOT
+    // blocked here — it falls through to sendMessage, and the Kotlin side
+    // (AgentController: currentJob.isActive) enqueues it as USER steering.
+    // This is what makes "always typeable, always queues" hold for delegated
+    // IDE-B sessions, the turn-start race, and the compaction window — none of
+    // which reliably set steeringMode=true.
+    if (state.inputState.locked) return;
+    // Phase 6 (F-P5-3): vision-disabled toast at Send (Decision 3 — option C).
+    // If the user has attached images and the active model lacks vision
+    // capability, refuse to send: chip stays in place; user can either remove
+    // the chip or switch to a vision-capable model. Server-side will also
+    // reject (the routing predicate strips images and the gateway returns a
+    // confusing reply), but the toast is faster + clearer.
+    // Note: file attachments (kind === 'file') do NOT require vision — they are
+    // read on demand by the agent via read_file/read_document.
+    const imagePending = pending.filter(a => a.kind !== 'file');
+    if (imagePending.length > 0) {
+      const activeModelName = state.inputState.model ?? '';
+      const activeModel = modelByName(activeModelName);
+      // `vision === undefined` (older model-list payloads or unknown model)
+      // is treated as non-vision so we fail-closed; that matches the
+      // catalog-not-loaded safety pattern Phase 6 uses on the Kotlin side.
+      const hasVision = activeModel?.vision === true;
+      if (!hasVision) {
+        const displayName = activeModelName || 'this model';
+        useChatStore.getState().showToast(
+          `${displayName} doesn't support image input. Switch to a vision-capable model.`,
+          'warning',
+          6000,
+        );
+        return;
+      }
+    }
+    // Phase 5: kick off the upload(s) before we clear UI state. uploadAll is
+    // best-effort on errors — toasts surface failures and pending bytes stay
+    // in the chip until explicitly removed. Phase 6 wires the resulting
+    // sha256s into the message body via parts; Phase 5 keeps the surface UI
+    // working without changing the wire shape, so chips clear after upload
+    // and the existing send path runs unchanged.
+    if (pending.length > 0 && attachmentManagerRef.current) {
+      try {
+        await attachmentManagerRef.current.uploadAll();
+      } catch (e) {
+        console.warn('[multimodal] uploadAll threw', e);
+      }
+    }
+    // Snapshot the attachment metadata BEFORE clear() — the Kotlin side needs
+    // sha/mime/size/filename to build ContentBlock.ImageRef parts on the user
+    // ApiMessage. Without this, BrainRouter sees no image parts and routes
+    // through the text-only completions endpoint.
+    // kind/path are included so Kotlin can route images to vision and files
+    // to the read-on-demand path (splitAttachmentsJson in AgentController).
+    const attachmentsForTurn = (attachmentManagerRef.current?.list() ?? []).map(a => ({
+      sha256: a.sha256,
+      mime: a.mime,
+      size: a.size,
+      originalFilename: a.originalFilename,
+      kind: a.kind,
+      path: a.path,
+    }));
+    console.log('[multimodal:attach] handleSend: passing', attachmentsForTurn.length, 'attachments to sendMessage');
+    useChatStore.getState().sendMessage(text.trim(), mentions, attachmentsForTurn);
+    ri.clear();
+    attachmentManagerRef.current?.clear();
+    setHasText(false);
+    setShowMentions(false); setShowSkills(false); setShowTickets(false);
+  }, []);
+
+  const handleStop = useCallback(() => { window._cancelTask?.(); }, []);
+
+  const triggerInsert = useCallback((char: '@' | '/' | '#') => {
+    richInputRef.current?.insertTrigger(char);
+  }, []);
+
+  // Expose a ticket results setter so TicketDropdown can sync items for keyboard nav
+  // We pass this as a prop so TicketDropdown can call it after each search result
+  const handleTicketResultsChange = useCallback((results: MentionSearchResult[], forQuery: string) => {
+    setTicketItems(results);
+    setTicketItemsQuery(forQuery);
+  }, []);
+
+  const steeringMode = useChatStore(s => s.steeringMode);
+
+  // Restore text when a queued steering message is cancelled
+  const restoredInputText = useChatStore(s => s.restoredInputText);
+  useEffect(() => {
+    if (restoredInputText) {
+      richInputRef.current?.setText(restoredInputText);
+      setHasText(true);
+      useChatStore.getState().clearRestoredInputText();
+      richInputRef.current?.focus();
+    }
+  }, [restoredInputText]);
+
+  // #6: an image/file-only message (no text) is sendable — handleSend allows
+  // pending attachments with empty text — so the Send button must enable when
+  // attachments are present, not only when there is text.
+  // Bug 3: NOT gated on `busy`/`compacting` — a Send during a running turn or
+  // auto-compaction enqueues as USER steering (AgentController routes on
+  // currentJob.isActive), so the chat is always actionable. Only the brief
+  // replay `locked` state disables Send (self-healed on clearChat/resume).
+  const canSend = (hasText || attachments.length > 0) && !inputState.locked;
+  const planActive = inputState.mode === 'plan';
+  const delegationQuestionPending = useChatStore(s => s.delegationQuestionPending);
+
+  return (
+    <>
+    {delegationQuestionPending.active && (
+      <DelegationQuestionBanner delegatorRepo={delegationQuestionPending.delegatorRepo} />
+    )}
+    <div className="px-3 pb-3 pt-2">
+      <div
+        className="relative rounded-xl border p-2 cursor-text"
+        style={{ backgroundColor: 'var(--input-bg)', borderColor: 'var(--input-border)' }}
+        onClick={() => richInputRef.current?.focus()}
+      >
+        <DropOverlay active={useChatStore(s => s.dropActive)} />
+        <ChipPreview attachments={attachments} onRemove={handleRemoveAttachment} />
+        <InputBarContent
+          showMentions={showMentions}
+          showSkills={showSkills}
+          showTickets={showTickets}
+          mentionQuery={mentionQuery}
+          mentionLoading={mentionLoading}
+          skillQuery={skillQuery}
+          ticketQuery={ticketQuery}
+          busy={busy}
+          steeringMode={steeringMode}
+          locked={inputState.locked}
+          planActive={planActive}
+          model={inputState.model ?? ''}
+          modelFallbackReason={inputState.modelFallbackReason ?? null}
+          richInputRef={richInputRef}
+          onMentionSelect={handleMentionSelect}
+          onSkillSelect={handleSkillSelect}
+          onTicketSelect={handleTicketSelect}
+          onDismissMentions={handleDismiss}
+          onSend={handleSend}
+          onStop={handleStop}
+          onTriggerInsert={triggerInsert}
+          onRichInputChange={handleRichInputChange}
+          onPastedTickets={handlePastedTickets}
+          canSend={canSend}
+          dropdownKeyDown={dropdownKeyDown}
+          mentionSelectedIndex={mentionKbd.selectedIndex}
+          setMentionSelectedIndex={mentionKbd.setSelectedIndex}
+          mentionListRef={mentionKbd.listRef}
+          ticketSelectedIndex={ticketKbd.selectedIndex}
+          setTicketSelectedIndex={ticketKbd.setSelectedIndex}
+          ticketListRef={ticketKbd.listRef}
+          onTicketResultsChange={handleTicketResultsChange}
+          skillSelectedIndex={skillKbd.selectedIndex}
+          setSkillSelectedIndex={skillKbd.setSelectedIndex}
+          skillListRef={skillKbd.listRef}
+          onPasteImage={handlePasteImage}
+        />
+      </div>
+      {/* Phase 5/v1.1 — oversize-image compression confirmation modal.
+          Bug #7: driven by the serialized queue so overlapping prompts each get
+          answered in turn instead of overwriting one another. */}
+      {compress.current && (
+        <CompressConfirmModal
+          originalKB={compress.current.originalKB}
+          capKB={compress.current.capKB}
+          filename={compress.current.filename}
+          onChoose={proceed => compress.resolveCurrent(proceed)}
+        />
+      )}
+      <UsageIndicator />
+    </div>
+    </>
+  );
+});
+
+/**
+ * Compression confirmation dialog. Asks the user to either compress an
+ * oversize image to JPEG (lossy) or skip the attach entirely. There is no
+ * "X to dismiss" — both buttons are explicit so the AttachmentManager's
+ * promise always resolves with a definitive choice. Esc / outside-click =
+ * Cancel (skip).
+ */
+function CompressConfirmModal({
+  originalKB,
+  capKB,
+  filename,
+  onChoose,
+}: {
+  originalKB: number;
+  capKB: number;
+  filename: string;
+  onChoose: (proceed: boolean) => void;
+}) {
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onChoose(false);
+      if (e.key === 'Enter') onChoose(true);
+    };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [onChoose]);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="compress-confirm-title"
+      data-testid="compress-confirm-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center"
+      style={{ background: 'rgba(0,0,0,0.5)' }}
+      onClick={() => onChoose(false)}
+    >
+      <div
+        className="rounded-md p-4 max-w-sm w-full mx-4 shadow-lg"
+        style={{
+          background: 'var(--bg, #1e1e1e)',
+          color: 'var(--fg, #cccccc)',
+          border: '1px solid var(--border, #2c2f33)',
+        }}
+        onClick={e => e.stopPropagation()}
+      >
+        <h3 id="compress-confirm-title" className="text-sm font-semibold mb-2">
+          Image exceeds size cap
+        </h3>
+        <p className="text-xs mb-2" style={{ color: 'var(--fg-muted, #9ca3af)' }}>
+          <strong style={{ color: 'var(--fg)' }}>{filename}</strong> is{' '}
+          <strong style={{ color: 'var(--fg)' }}>{originalKB.toLocaleString()} KB</strong>, which exceeds the{' '}
+          <strong style={{ color: 'var(--fg)' }}>{capKB.toLocaleString()} KB</strong> cap.
+        </p>
+        <p className="text-xs mb-3" style={{ color: 'var(--fg-muted, #9ca3af)' }}>
+          Compress it to JPEG so it fits? Compression is <em>lossy</em> — fine details may be reduced.
+        </p>
+        <div className="flex justify-end gap-2 mt-3">
+          <button
+            type="button"
+            data-testid="compress-cancel"
+            onClick={() => onChoose(false)}
+            className="px-3 py-1.5 text-xs rounded border"
+            style={{ borderColor: 'var(--border, #2c2f33)' }}
+          >
+            Cancel (skip image)
+          </button>
+          <button
+            type="button"
+            data-testid="compress-confirm"
+            onClick={() => onChoose(true)}
+            className="px-3 py-1.5 text-xs rounded font-medium"
+            style={{
+              background: 'var(--accent, #60a5fa)',
+              color: 'var(--bg, #1e1e1e)',
+              border: '1px solid var(--accent, #60a5fa)',
+            }}
+            autoFocus
+          >
+            Compress &amp; attach
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

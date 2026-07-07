@@ -1,0 +1,316 @@
+@import './styles/theme-bridge.css';
+@import "tailwindcss";
+@import './styles/streaming.css';
+@import './styles/animations.css';
+@plugin "tailwindcss-animate";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius: 0.375rem;
+}
+
+/* FiraCode Nerd Font — subsetted to Latin + box-drawing + block elements +
+   arrows + geometric shapes + math operators + Powerline (340KB total).
+   Full Nerd Font is 2.2MB; subsetting strips ~10K unused icon glyphs.
+   License: SIL OFL 1.1 (same as JetBrains Mono). */
+@font-face {
+  font-family: 'FiraCode NF';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/FiraCodeNerdFont-Regular-subset.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'FiraCode NF';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/FiraCodeNerdFont-Bold-subset.woff2') format('woff2');
+}
+
+:root {
+  --font-body: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'FiraCode NF', 'FiraCode Nerd Font', 'JetBrains Mono', Menlo, Consolas, 'Courier New', monospace;
+}
+
+body {
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code, pre, .font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Auto-detected ASCII art blocks — rendered as inline <pre> without
+   CodeBlock chrome. Blends naturally into the message flow while
+   preserving monospace alignment for box-drawing diagrams/trees/tables.
+
+   line-height: 1 is THE critical property — it makes the line box
+   height equal the font-size so vertical box-drawing glyphs (│ ├ └)
+   connect seamlessly across rows. This is the same technique xterm.js
+   and VS Code terminal use. The outer margin provides breathing room
+   so the block doesn't feel cramped in the message flow. */
+pre.ascii-art {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: normal;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  letter-spacing: 0;
+  white-space: pre;
+  color: var(--fg, #cbd5e1);
+  margin: 0.75rem 0;
+  padding: 0.5rem 0;
+  background: transparent;
+  border: none;
+  overflow-x: auto;
+}
+
+/* Per-row clipping — the xterm.js technique. FiraCode Nerd Font's
+   box-drawing glyphs intentionally extend beyond the em-square for
+   seamless terminal rendering. In CSS this causes overlap on Retina
+   displays. Each row is clipped to its line-height so glyphs don't
+   bleed into adjacent rows, while edges remain flush at the clip boundary. */
+pre.ascii-art .ascii-row {
+  overflow: hidden;
+  white-space: pre;
+}
+
+/* ============================================================
+   SCROLLBAR — themed, slim, unobtrusive
+   Uses IDE theme variables for seamless dark/light integration.
+   ============================================================ */
+
+/* Webkit / Chromium (JCEF) */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg, #ccc) 15%, transparent);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  transition: background 0.2s ease;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fg, #ccc) 30%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: color-mix(in srgb, var(--fg, #ccc) 40%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Firefox fallback */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg, #ccc) 15%, transparent) transparent;
+}
+
+/* Dropdown scrollbar — more visible than the global 15% thumb */
+.dropdown-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg, #ccc) 30%, transparent);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.dropdown-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fg, #ccc) 50%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* ============================================================
+   CODE BLOCK LINE HIGHLIGHTS & ANNOTATIONS
+   ============================================================ */
+
+.code-line-highlight {
+  background-color: color-mix(in srgb, var(--accent-edit, #6366f1) 10%, transparent);
+  border-left: 3px solid var(--accent-edit, #6366f1);
+  margin-left: -3px;
+  padding-left: 0px;
+  display: inline-block;
+  width: 100%;
+}
+
+.code-line-annotated {
+  position: relative;
+}
+
+.code-annotation-icon {
+  position: relative;
+  display: inline;
+  cursor: pointer;
+}
+
+.code-annotation-icon svg {
+  transition: opacity 0.15s ease;
+}
+
+.code-annotation-icon:hover svg {
+  opacity: 1 !important;
+}
+
+.code-annotation-tooltip {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 50;
+  max-width: 280px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--tooltip-bg, var(--toolbar-bg, #1e1e2e));
+  color: var(--tooltip-fg, var(--fg, #dbd7caee));
+  border: 1px solid var(--border, #333);
+  font-size: 11px;
+  line-height: 1.4;
+  font-family: var(--font-body);
+  white-space: normal;
+  word-break: break-word;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
+.code-annotation-icon:hover .code-annotation-tooltip {
+  display: block;
+}
+
+/* ============================================================
+   RICH INPUT (contenteditable) PLACEHOLDER
+   ============================================================ */
+.rich-input[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  color: var(--fg-muted, #6b7280);
+  pointer-events: none;
+}
+
+/* ============================================================
+   RADIX POPPER FIX
+   @floating-ui miscalculates the portal wrapper transform when
+   the trigger sits inside a deeply nested flex/overflow layout.
+   The wrapper gets position:fixed + transform:matrix(1,0,0,1,X,Y)
+   where Y is wrong (negative). Fix: anchor from bottom, keep
+   only the X translation via a CSS var set by a MutationObserver.
+   ============================================================ */
+/* Chip remove button hover feedback */
+[data-remove]:hover {
+  opacity: 1 !important;
+}
+
+[data-radix-popper-content-wrapper] {
+  top: auto !important;
+  bottom: 60px !important;
+  transform: translateX(var(--popper-fix-x, 0px)) !important;
+}
+
+/* ============================================================
+   QUESTION VIEW — VS Code Dark+ / GitHub Light inspired theme
+   Overrides shadcn tokens inside question components for proper
+   contrast on buttons and cards.
+   ============================================================ */
+
+/* Card: dark elevated surface (VS Code Dark+: #252526 card on #1e1e1e bg) */
+.question-view [data-slot="question-flow"] {
+  --card: var(--toolbar-bg, #252526);
+  --card-foreground: var(--fg, #d4d4d4);
+}
+
+/* Next/Complete/Submit buttons: high-contrast accent (VS Code Dark+ blue) */
+.question-view [data-slot="question-flow"] button[class*="bg-primary"],
+.question-view .question-view-btn {
+  background-color: var(--accent, #0078d4) !important;
+  color: #fff !important;
+  opacity: 1;
+}
+
+.question-view [data-slot="question-flow"] button[class*="bg-primary"]:disabled,
+.question-view .question-view-btn:disabled {
+  background-color: var(--fg-muted, #5a5a5a) !important;
+  color: var(--bg, #1e1e1e) !important;
+  opacity: 0.5;
+}
+
+/* Step label — muted but readable */
+.question-view [data-slot="question-flow"] [aria-label*="Step"] {
+  color: var(--fg-secondary, #969696);
+}
+
+/* Selected option indicator — accent color */
+.question-view [data-slot="question-flow"] [aria-selected="true"] .rounded-full,
+.question-view [data-slot="question-flow"] [aria-selected="true"] .rounded {
+  border-color: var(--accent, #0078d4);
+  background-color: var(--accent, #0078d4);
+}
+
+/* Option hover — subtle highlight */
+.question-view [data-slot="question-flow"] [role="option"]:hover .absolute {
+  background-color: color-mix(in srgb, var(--accent, #0078d4) 8%, transparent) !important;
+}
+
+/* Summary page — match card styling */
+.question-view .rounded-xl {
+  background-color: var(--toolbar-bg, #252526);
+  border-color: var(--border, #3c3c3c);
+}
+
+/* Embedded QuestionFlow: strip its internal card border/shadow/bg
+   since the parent .question-card provides the unified boundary */
+.question-flow-embedded [data-slot="question-flow"] > div {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  border-radius: 0 !important;
+}
+
+/* Also strip the max-width constraint so it fills the parent card */
+.question-flow-embedded [data-slot="question-flow"] {
+  max-width: none;
+  min-width: 0;
+}
+
+/* ============================================================
+   FILE LINK — clickable file paths emitted by file-link-scanner
+   ============================================================ */
+.file-link {
+  cursor: pointer;
+  text-decoration: none;
+  color: inherit;
+}
+.file-link:hover {
+  text-decoration: underline dotted;
+}

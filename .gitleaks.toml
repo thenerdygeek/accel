@@ -1,0 +1,39 @@
+# Gate for Plugin A's fresh public repo CI; scans working tree (the private lineage's history legitimately contains real infra).
+title = "Workflow Orchestrator (Plugin A) gitleaks config"
+
+# Inherit gitleaks' full built-in secret ruleset (AWS/GCP/Slack/PEM keys, generic API keys, etc.).
+[extend]
+useDefault = true
+
+[allowlist]
+description = """
+Known-safe SYNTHETIC values used across the mock-server, tests, and api-docs reference fixtures.
+These are intentionally fake (RFC-2606 reserved domains, canonical AWS docs sample key, mock ports,
+documented redaction fixtures) — not real credentials or infrastructure.
+"""
+regexTarget = "match"
+regexes = [
+  # RFC-2606 reserved / loopback hosts used everywhere as synthetic infra.
+  '''example\.(com|org)''',
+  '''localhost(:\d+)?''',
+  '''127\.0\.0\.1''',
+  '''workflow-agent''',
+  # Mock-server synthetic listener ports (Sourcegraph/Bitbucket/Anthropic/misc).
+  '''\b(8088|8480|8580|8280)\b''',
+  # api-docs synthetic markers + placeholder object ids introduced by the W6 scrub.
+  '''synthetic-reference-fixture''',
+  '''1a2b3c4d5e6f7890abcdef1234567890abcdef12''',
+  '''abcdef0123456789abcd''',
+  # Documented FAKE tokens living only in *Redact*/test fixtures (canonical non-secrets).
+  '''test-bearer-token-123''',
+  '''sgp_test_token_for_auth_check''',
+  '''AKIAIOSFODNN7EXAMPLE''',
+]
+
+# Path globs whose contents are synthetic/reference-only and must not trip the scanner.
+paths = [
+  '''.*[Rr]edact.*''',            # redaction test fixtures (intentional fake secrets)
+  '''.*/src/test/.*''',           # test sources / resources with sample tokens
+  '''.*/mock-server/.*''',        # mock backends — synthetic domains + ports only
+  '''.*/api-docs/.*\.json''',     # agent api-docs reference fixtures (W6-scrubbed synthetic)
+]

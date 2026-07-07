@@ -1,0 +1,418 @@
+/*
+ * Consolidated animation keyframes, utility classes, and motion preferences.
+ * All keyframes previously in index.css are centralized here.
+ */
+
+/* ============================================================
+   KEYFRAMES
+   ============================================================ */
+
+@keyframes message-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes thinking-shimmer {
+  0% { transform: translateX(-150%); }
+  50% { transform: translateX(300%); }
+  100% { transform: translateX(-150%); }
+}
+
+@keyframes streaming-cursor-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes overlay-open {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes scroll-button-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes indeterminate {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(200%); }
+  100% { transform: translateX(-100%); }
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-2px); }
+  40% { transform: translateX(2px); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(1px); }
+}
+
+@keyframes flowDash {
+  from { stroke-dashoffset: 18; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes node-glow-pulse {
+  0%, 100% { filter: drop-shadow(0 0 4px var(--accent)); }
+  50% { filter: drop-shadow(0 0 10px var(--accent)); }
+}
+
+/* Directional sweep animations for flow diagram active nodes */
+@keyframes sweep-lr {
+  0%   { clip-path: inset(0 100% 0 0); opacity: 0; }
+  100% { clip-path: inset(0 0 0 0); opacity: 1; }
+}
+@keyframes sweep-rl {
+  0%   { clip-path: inset(0 0 0 100%); opacity: 0; }
+  100% { clip-path: inset(0 0 0 0); opacity: 1; }
+}
+@keyframes sweep-tb {
+  0%   { clip-path: inset(0 0 100% 0); opacity: 0; }
+  100% { clip-path: inset(0 0 0 0); opacity: 1; }
+}
+@keyframes sweep-bt {
+  0%   { clip-path: inset(100% 0 0 0); opacity: 0; }
+  100% { clip-path: inset(0 0 0 0); opacity: 1; }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes overlayIn {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes cursor-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+
+
+/* ============================================================
+   PROMPT-KIT LOADER KEYFRAMES
+   Required by prompt-kit/loader.tsx variants
+   ============================================================ */
+
+@keyframes spinner-fade {
+  0%, 100% { opacity: 0.2; }
+  50% { opacity: 1; }
+}
+
+@keyframes thin-pulse {
+  0%, 100% { opacity: 0.4; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 0.4; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
+
+@keyframes bounce-dots {
+  0%, 80%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-6px); }
+}
+
+@keyframes typing {
+  0%, 100% { opacity: 0.3; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes wave {
+  0%, 100% { transform: scaleY(0.5); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes wave-bars {
+  0%, 100% { transform: scaleY(0.4); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes text-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+@keyframes loading-dots {
+  0%, 80%, 100% { opacity: 0; }
+  40% { opacity: 1; }
+}
+
+@keyframes approval-breathe {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+
+
+/* ============================================================
+   ANIMATION UTILITY CLASSES
+   ============================================================ */
+
+.animate-message-enter {
+  animation: message-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-thinking-shimmer {
+  animation: thinking-shimmer 2s linear infinite;
+}
+
+.animate-streaming-cursor {
+  animation: streaming-cursor-blink 530ms steps(1) infinite;
+}
+
+.animate-overlay-open {
+  animation: overlay-open 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-overlay-close {
+  animation: overlay-open 220ms cubic-bezier(0.4, 0, 1, 1) reverse both;
+}
+
+.animate-scroll-button {
+  animation: scroll-button-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+
+/* ============================================================
+   TRANSITION UTILITY CLASSES
+   ============================================================ */
+
+.transition-tool-expand {
+  transition: max-height 320ms cubic-bezier(0.16, 1, 0.3, 1),
+              opacity 220ms ease-out;
+}
+
+.transition-rich-block-enter {
+  transition: opacity 220ms ease-out,
+              transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.transition-status-icon {
+  transition: color 150ms ease-out,
+              transform 150ms ease-out;
+}
+
+
+/* ============================================================
+   INTERACTIVE FEEDBACK
+   ============================================================ */
+
+.press-feedback:active {
+  transform: scale(0.97);
+  transition: transform 100ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.focus-ring:focus-visible {
+  outline: 2px solid var(--accent, #60a5fa);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+
+/* ============================================================
+   GLOW BUTTON
+   Dark button with bottom-bloom light effect on hover.
+   Adapted from uiverse.io/dexter-st/young-newt-20.
+   Apply .glow-btn to any primary action <button>.
+   ============================================================ */
+
+.glow-btn {
+  --glow-hue: 210deg;
+
+  position: relative !important;
+  background-color: #181818 !important;
+  color: rgba(255, 255, 255, 0.78) !important;
+  border: solid 1px rgba(255, 255, 255, 0.12) !important;
+
+  box-shadow:
+    inset 0px 1px 1px rgba(255, 255, 255, 0.20),
+    inset 0px 2px 2px rgba(255, 255, 255, 0.15),
+    inset 0px 4px 4px rgba(255, 255, 255, 0.10),
+    inset 0px 8px 8px rgba(255, 255, 255, 0.05),
+    inset 0px 16px 16px rgba(255, 255, 255, 0.05),
+    0px -1px 1px rgba(0, 0, 0, 0.02),
+    0px -2px 2px rgba(0, 0, 0, 0.03),
+    0px -4px 4px rgba(0, 0, 0, 0.05),
+    0px -8px 8px rgba(0, 0, 0, 0.06),
+    0px -16px 16px rgba(0, 0, 0, 0.08) !important;
+
+  transition: box-shadow 0.4s, border 0.4s, color 0.4s !important;
+}
+
+/* Outer shadow halo — slightly larger than the button, sits behind it */
+.glow-btn::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  border-radius: calc(var(--radius, 6px) + 4px);
+  pointer-events: none;
+  background-image: linear-gradient(0deg, rgba(0,0,0,0.25), rgba(0,0,0,0.63));
+  z-index: -1;
+  transition: box-shadow 0.4s;
+  box-shadow:
+    0 -8px 8px -6px transparent inset,
+    1px 1px 1px rgba(255, 255, 255, 0.12),
+    2px 2px 2px rgba(255, 255, 255, 0.07),
+    -1px -1px 1px rgba(0, 0, 0, 0.12),
+    -2px -2px 2px rgba(0, 0, 0, 0.07);
+}
+
+/* Bottom-bloom gradient — fades in on hover, masked to fade upward */
+.glow-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background-image: linear-gradient(
+    0deg,
+    #fff,
+    hsl(var(--glow-hue), 100%, 70%),
+    hsla(var(--glow-hue), 100%, 70%, 50%) 8%,
+    transparent
+  );
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+
+.glow-btn:hover {
+  border: solid 1px hsla(var(--glow-hue), 100%, 80%, 40%) !important;
+  color: #fff !important;
+}
+
+.glow-btn:hover::before {
+  box-shadow:
+    0 -8px 8px -6px rgba(255, 255, 255, 0.95) inset,
+    0 -16px 16px -8px hsla(var(--glow-hue), 100%, 70%, 0.30) inset,
+    1px 1px 1px rgba(255, 255, 255, 0.12),
+    2px 2px 2px rgba(255, 255, 255, 0.07),
+    -1px -1px 1px rgba(0, 0, 0, 0.12),
+    -2px -2px 2px rgba(0, 0, 0, 0.07);
+}
+
+.glow-btn:hover::after {
+  opacity: 1;
+  mask-image: linear-gradient(0deg, #fff, transparent);
+  -webkit-mask-image: linear-gradient(0deg, #fff, transparent);
+}
+
+.glow-btn svg {
+  transition: filter 0.4s;
+}
+
+.glow-btn:hover svg {
+  filter: drop-shadow(0 0 4px hsl(var(--glow-hue), 100%, 75%));
+}
+
+/* Press — scale down for tactile feedback */
+.glow-btn:active {
+  transform: scale(0.96);
+  transition: transform 0.08s, box-shadow 0.08s, border 0.08s !important;
+}
+
+/* Click / focus — bottom bloom flares to full intensity */
+.glow-btn:focus {
+  outline: none;
+  border: solid 1px hsla(var(--glow-hue), 100%, 80%, 60%) !important;
+}
+
+.glow-btn:focus::before {
+  box-shadow:
+    0 -12px 16px -6px rgba(255, 255, 255, 1) inset,
+    0 -20px 24px -8px hsla(var(--glow-hue), 100%, 70%, 0.55) inset,
+    1px 1px 1px rgba(255, 255, 255, 0.12),
+    2px 2px 2px rgba(255, 255, 255, 0.07),
+    -1px -1px 1px rgba(0, 0, 0, 0.12),
+    -2px -2px 2px rgba(0, 0, 0, 0.07);
+}
+
+.glow-btn:focus::after {
+  opacity: 1;
+  mask-image: linear-gradient(0deg, #fff 20%, transparent);
+  -webkit-mask-image: linear-gradient(0deg, #fff 20%, transparent);
+  filter: brightness(1.4);
+}
+
+
+/* ============================================================
+   SUB-AGENT SCROLL CONTAINER
+   ============================================================ */
+
+.sub-agent-scroll-container::-webkit-scrollbar {
+  width: 6px;
+}
+.sub-agent-scroll-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sub-agent-scroll-container::-webkit-scrollbar-thumb {
+  background: var(--hover-overlay-strong, rgba(255,255,255,0.1));
+  border-radius: 3px;
+}
+.sub-agent-scroll-container::-webkit-scrollbar-thumb:hover {
+  background: var(--fg-muted, #666);
+}
+
+
+/* ============================================================
+   REDUCED MOTION
+   ============================================================ */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-thinking-shimmer,
+  .animate-streaming-cursor {
+    animation: none !important;
+  }
+}

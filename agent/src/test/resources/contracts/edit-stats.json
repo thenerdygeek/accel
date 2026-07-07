@@ -1,0 +1,7 @@
+{
+  "description": "Contract for updateEditStats(added, removed, files) bridge function.",
+  "edit_stats": {
+    "valid_call": { "added": 45, "removed": 12, "files": 3 },
+    "all_zeros": { "added": 0, "removed": 0, "files": 0 }
+  }
+}

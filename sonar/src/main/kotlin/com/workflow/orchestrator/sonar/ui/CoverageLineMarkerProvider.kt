@@ -1,0 +1,294 @@
+package com.workflow.orchestrator.sonar.ui
+
+import com.intellij.codeInsight.daemon.LineMarkerInfo
+import com.intellij.codeInsight.daemon.LineMarkerProvider
+import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.markup.GutterIconRenderer
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.IconLoader
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VfsUtilCore
+import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiWhiteSpace
+import com.intellij.psi.util.PsiTreeUtil
+import com.workflow.orchestrator.sonar.model.LineCoverageStatus
+import com.workflow.orchestrator.sonar.service.SonarDataService
+import java.util.concurrent.ConcurrentHashMap
+import javax.swing.Icon
+
+/**
+ * Gutter marker provider that paints per-line coverage status icons.
+ *
+ * Performance notes (P1-18 / B21):
+ * - **One marker per line** — plain [LineMarkerInfo] instances are NOT merged by the
+ *   platform, so registering on every leaf would paint one icon per token on a covered
+ *   line. The emit gate ([CoverageMarkerEmitGate]) restricts registration to leaf
+ *   elements that are non-whitespace AND the first non-whitespace leaf whose start
+ *   offset falls on their document line — exactly one marker per covered line (B21).
+ * - **Per-file header cache** — the expensive per-element work (settings read, repo
+ *   resolution, 2x LocalFileSystem.findFileByPath, git-branch lookup) is reduced to a
+ *   single map lookup per emitting line. See [CoverageFileHeaderCache] for the
+ *   invalidation contract (C2).
+ */
+class CoverageLineMarkerProvider : LineMarkerProvider {
+
+    override fun getLineMarkerInfo(element: PsiElement): LineMarkerInfo<*>? {
+        // B21: leaf-only (LineMarkerProvider contract) — a leaf has no children.
+        if (element.firstChild != null) return null
+        // Whitespace leaves never carry the line's marker.
+        if (element is PsiWhiteSpace) return null
+        // Zero-length leaves (e.g. an empty PsiErrorElement) are skipped by the
+        // prev-leaf walk below, so they must not emit either — otherwise both the
+        // error element AND the first real token of the line would carry an icon.
+        if (element.textLength == 0) return null
+
+        val psiFile = element.containingFile ?: return null
+        val file = psiFile.virtualFile ?: return null
+        val doc = psiFile.viewProvider.document ?: return null
+
+        // B21: emit only on the FIRST non-whitespace leaf of the line so exactly one
+        // marker is registered per covered line. This is also the early cheap gate that
+        // keeps the settings/service work below per-line instead of per-leaf (M1).
+        val startLine = doc.getLineNumber(element.textRange.startOffset)
+        val prevLeafLine = previousNonWhitespaceLeafStartLine(element, doc)
+        if (!CoverageMarkerEmitGate.isFirstNonWhitespaceLeafOnLine(startLine, prevLeafLine)) return null
+
+        val project = element.project
+
+        if (com.intellij.openapi.project.DumbService.isDumb(project)) return null
+
+        // Check if gutter markers are enabled (read at most once per line, see gate above)
+        try {
+            if (!com.workflow.orchestrator.core.settings.PluginSettings
+                    .getInstance(project).state.coverageGutterMarkersEnabled
+            ) {
+                return null
+            }
+        } catch (_: Exception) {
+            return null
+        }
+
+        // P1-18: per-file header cache — resolve repo/project context once per file
+        // rather than once per emitting line.
+        val filePath = file.path
+        val projectKey: String
+        val relativePath: String
+        val branch: String?
+
+        val cached = CoverageFileHeaderCache.forProject(project)[filePath]
+        if (cached != null) {
+            projectKey = cached.projectKey
+            relativePath = cached.relativePath
+            branch = cached.branch
+        } else {
+            // Resolve the file's OWNING repo (not the aggregator project root) so both
+            // the projectKey used for the Sonar query and the relativePath used to build
+            // the component key correspond to the same repo.
+            val resolver = com.workflow.orchestrator.core.settings.RepoContextResolver
+                .getInstance(project)
+            val repoConfig = try { resolver.resolveFromFile(file) } catch (_: Exception) { null }
+            val repoRoot = repoConfig?.localVcsRootPath
+                ?.let { LocalFileSystem.getInstance().findFileByPath(it) }
+                ?: project.basePath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
+            relativePath = if (repoRoot != null) {
+                (VfsUtilCore.getRelativePath(file, repoRoot) ?: file.path).replace('\\', '/')
+            } else {
+                file.path.replace('\\', '/')
+            }
+            projectKey = repoConfig?.sonarProjectKey?.takeIf { it.isNotBlank() }
+                ?: com.workflow.orchestrator.core.settings.PluginSettings
+                    .getInstance(project).state.sonarProjectKey.orEmpty()
+            branch = repoConfig?.localVcsRootPath?.let {
+                resolver.findRepositoryForPath(it)?.currentBranchName
+            }
+            // C2: never cache a null branch — getLineCoverage skips on null branch
+            // (SONAR-COR-3), so caching it during the startup race (git mappings not
+            // yet initialized) would permanently suppress markers for this file.
+            if (CoverageFileHeaderCache.shouldCache(projectKey, branch)) {
+                CoverageFileHeaderCache.forProject(project)[filePath] =
+                    CoverageFileHeaderCache.Entry(relativePath, projectKey, branch)
+            }
+        }
+
+        if (projectKey.isBlank()) return null
+
+        val service = getDataService(project) ?: return null
+        val fetchKey = "$projectKey $relativePath"
+
+        // Check the line coverage cache first (projectKey-scoped so different modules
+        // with the same relative path don't collide).
+        val lineStatuses = service.lineCoverageCacheLookup(relativePath, projectKey)
+        if (lineStatuses == null) {
+            // Not yet fetched — trigger async fetch, then re-render when done
+            val projectPending = getProjectPendingFetches(project)
+            if (projectPending.putIfAbsent(fetchKey, true) == null) {
+                service.fetchLineCoverageAsync(relativePath, projectKey, branch) {
+                    projectPending.remove(fetchKey)
+                    // Data is now cached. Markers will appear on the next natural daemon pass
+                    // (typing, save, tab switch). No DaemonCodeAnalyzer.restart() needed —
+                    // restart() re-runs ALL annotators/markers/inspections, causing cascade overhead.
+                }
+            }
+            return null
+        }
+
+        if (lineStatuses.isEmpty()) return null
+
+        val lineNumber = startLine + 1
+        val lineStatus = lineStatuses[lineNumber] ?: return null
+
+        val (icon, tooltip) = when (lineStatus) {
+            LineCoverageStatus.COVERED -> ICON_COVERED to "Line covered"
+            LineCoverageStatus.UNCOVERED -> ICON_UNCOVERED to "Line not covered"
+            LineCoverageStatus.PARTIAL -> ICON_PARTIAL to "Partially covered (some branches uncovered)"
+        }
+
+        return LineMarkerInfo(
+            element,
+            element.textRange,
+            icon,
+            { tooltip },
+            null,
+            GutterIconRenderer.Alignment.LEFT,
+            { tooltip }
+        )
+    }
+
+    /**
+     * Start line of the nearest preceding non-whitespace, non-empty leaf, or null when
+     * the element is the first such leaf in the file.
+     */
+    private fun previousNonWhitespaceLeafStartLine(element: PsiElement, doc: Document): Int? {
+        var prev = PsiTreeUtil.prevLeaf(element)
+        while (prev != null && (prev is PsiWhiteSpace || prev.textLength == 0)) {
+            prev = PsiTreeUtil.prevLeaf(prev)
+        }
+        val offset = prev?.textRange?.startOffset ?: return null
+        if (offset < 0 || offset > doc.textLength) return null
+        return doc.getLineNumber(offset)
+    }
+
+    private fun getDataService(project: Project): SonarDataService? {
+        return try {
+            SonarDataService.getInstance(project)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    companion object {
+        private val ICON_COVERED: Icon =
+            IconLoader.getIcon("/icons/coverage-covered.svg", CoverageLineMarkerProvider::class.java)
+        private val ICON_UNCOVERED: Icon =
+            IconLoader.getIcon("/icons/coverage-uncovered.svg", CoverageLineMarkerProvider::class.java)
+        private val ICON_PARTIAL: Icon =
+            IconLoader.getIcon("/icons/coverage-partial.svg", CoverageLineMarkerProvider::class.java)
+
+        /**
+         * Per-project map tracking which files have an in-flight line coverage fetch
+         * to avoid duplicate requests. Scoped to projects so disposal is clean.
+         */
+        private val projectPendingFetches = ConcurrentHashMap<Int, ConcurrentHashMap<String, Boolean>>()
+
+        /**
+         * Drop all cached file headers for [project]. Called from
+         * [SonarDataService.clearLineCoverageCache] so every path that invalidates line
+         * statuses (branch switch, quality-scope change, repo-config-driven refresh) also
+         * invalidates the headers that were resolved against the old branch/config (C2).
+         */
+        fun clearFileHeaderCaches(project: Project) {
+            CoverageFileHeaderCache.clear(project)
+        }
+
+        /**
+         * Get the pending fetches map for a specific project, creating it if needed.
+         * Uses project hash code as key; entries are cleaned up via [clearProjectState].
+         */
+        private fun getProjectPendingFetches(project: Project): ConcurrentHashMap<String, Boolean> {
+            return projectPendingFetches.getOrPut(System.identityHashCode(project)) {
+                ConcurrentHashMap()
+            }
+        }
+
+        /**
+         * Clean up all state associated with a project when it closes.
+         * Called from [SonarDataService.dispose] to prevent memory leaks.
+         */
+        fun clearProjectState(project: Project) {
+            projectPendingFetches.remove(System.identityHashCode(project))
+            CoverageFileHeaderCache.clear(project)
+        }
+    }
+}
+
+/**
+ * Pure decision logic for which leaf element carries a line's coverage marker (B21).
+ *
+ * Exactly one leaf per document line emits: the first non-whitespace leaf whose start
+ * offset falls on that line. Callers pre-filter to non-whitespace leaves and pass the
+ * start line of the nearest preceding non-whitespace leaf (null at file start).
+ */
+internal object CoverageMarkerEmitGate {
+
+    /**
+     * @param elementStartLine document line (0-based) of the candidate leaf's start offset
+     * @param previousNonWhitespaceLeafStartLine start line of the nearest preceding
+     *   non-whitespace leaf, or null when the candidate is the first in the file
+     * @return true when the candidate is the first non-whitespace leaf starting on its line
+     */
+    fun isFirstNonWhitespaceLeafOnLine(
+        elementStartLine: Int,
+        previousNonWhitespaceLeafStartLine: Int?,
+    ): Boolean =
+        previousNonWhitespaceLeafStartLine == null ||
+            previousNonWhitespaceLeafStartLine < elementStartLine
+}
+
+/**
+ * P1-18 per-project, per-file header cache for [CoverageLineMarkerProvider]:
+ * project identity hash -> (file path -> resolved header).
+ *
+ * Invalidation contract (C2):
+ * - [SonarDataService.clearLineCoverageCache] calls [clear] so branch switches,
+ *   quality-scope changes, and repo-config-driven refreshes drop stale headers
+ *   together with stale line statuses;
+ * - [CoverageLineMarkerProvider.clearProjectState] calls [clear] on project close;
+ * - [shouldCache] rejects partially-resolved headers (blank projectKey or null
+ *   branch) so they are re-resolved every pass until resolution succeeds — caching
+ *   a null branch during the startup race would permanently suppress markers.
+ */
+internal object CoverageFileHeaderCache {
+
+    /** Resolved per-file header data (computed once per file until invalidated). */
+    internal data class Entry(
+        val relativePath: String,
+        val projectKey: String,
+        val branch: String?,
+    )
+
+    private val caches = ConcurrentHashMap<Int, ConcurrentHashMap<String, Entry>>()
+
+    fun forProject(project: Project): ConcurrentHashMap<String, Entry> =
+        forKey(System.identityHashCode(project))
+
+    /** Test seam: cache addressed by raw project identity key. */
+    internal fun forKey(key: Int): ConcurrentHashMap<String, Entry> =
+        caches.getOrPut(key) { ConcurrentHashMap() }
+
+    /**
+     * C2: cache only fully-resolved headers. A blank projectKey renders nothing, and a
+     * null branch makes `getLineCoverage` skip (SONAR-COR-3) — both must be re-resolved
+     * every pass until they become available (e.g. git repo mappings finish initializing).
+     */
+    fun shouldCache(projectKey: String, branch: String?): Boolean =
+        projectKey.isNotBlank() && branch != null
+
+    fun clear(project: Project) {
+        clearKey(System.identityHashCode(project))
+    }
+
+    /** Test seam: clear the cache addressed by raw project identity key. */
+    internal fun clearKey(key: Int) {
+        caches.remove(key)
+    }
+}

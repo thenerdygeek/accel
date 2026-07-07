@@ -1,0 +1,12 @@
+{
+  "description": "Contract for renderPlan(json) bridge function. Kotlin sends this JSON, React parses it as AgentPlanData. steps field removed — progress now tracked via task_* bridges.",
+  "payload": {
+    "goal": "Fix null pointer exception in PaymentService.processRefund()",
+    "approach": "Add null guard clause at method entry before accessing customer reference",
+    "title": "Fix NPE in PaymentService",
+    "testing": "Run `./gradlew :payment:test` and verify PaymentServiceTest.testRefundWithNullCustomer passes",
+    "approved": false
+  },
+  "required_fields": ["goal"],
+  "optional_fields": ["approach", "title", "testing", "approved"]
+}

@@ -1,0 +1,10 @@
+<!--
+  Extensions registered only when Spring plugin is available.
+  Referenced from plugin.xml via: <depends optional="true" config-file="plugin-withSpring.xml">com.intellij.spring</depends>
+-->
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- SpringContextEnricher was removed when the Cody module was deprecated.
+             Spring-aware PSI analysis now lives in :agent's SpringTool meta-tool. -->
+    </extensions>
+</idea-plugin>

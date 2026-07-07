@@ -1,0 +1,1231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Workflow Orchestrator &mdash; Architecture</title>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1e1e1e; color: #d4d4d4;
+            max-width: 1200px; margin: 0 auto; padding: 20px 30px;
+            line-height: 1.6;
+        }
+        h1 { color: #569cd6; font-size: 28px; margin-bottom: 4px; }
+        h2 { color: #4ec9b0; border-bottom: 1px solid #333; padding-bottom: 8px; margin-top: 32px; }
+        h3 { color: #9cdcfe; margin-top: 24px; }
+        .subtitle { color: #808080; font-size: 14px; margin-bottom: 24px; }
+        .mermaid {
+            background: #2d2d2d; padding: 20px; border-radius: 8px; margin: 16px 0;
+            overflow-x: auto;
+        }
+        details {
+            margin: 12px 0;
+            border: 1px solid #333;
+            border-radius: 6px;
+            background: #252525;
+        }
+        details[open] { border-color: #444; }
+        summary {
+            cursor: pointer; font-size: 18px; font-weight: bold;
+            color: #dcdcaa; padding: 12px 16px;
+            user-select: none;
+        }
+        summary:hover { background: #2a2a2a; border-radius: 6px; }
+        details > .content { padding: 0 16px 16px; }
+        a { color: #569cd6; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        code {
+            background: #333; padding: 2px 6px; border-radius: 4px;
+            font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+            font-size: 13px;
+        }
+        pre {
+            background: #2d2d2d; padding: 16px; border-radius: 6px;
+            overflow-x: auto; font-size: 13px;
+        }
+        pre code { background: none; padding: 0; }
+        table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+        th, td { border: 1px solid #444; padding: 8px 12px; text-align: left; }
+        th { background: #333; color: #9cdcfe; font-weight: 600; }
+        tr:hover { background: #2a2a2a; }
+
+        /* TOC */
+        .toc {
+            background: #252525; border: 1px solid #333; border-radius: 8px;
+            padding: 16px 24px; margin: 20px 0;
+        }
+        .toc h2 { border: none; margin-top: 0; padding-bottom: 4px; }
+        .toc ol { margin: 0; padding-left: 20px; }
+        .toc li { margin: 6px 0; }
+        .toc a { font-size: 15px; }
+
+        /* Legend */
+        .legend {
+            display: flex; flex-wrap: wrap; gap: 16px;
+            background: #252525; border: 1px solid #333; border-radius: 8px;
+            padding: 12px 20px; margin: 16px 0;
+        }
+        .legend-item {
+            display: flex; align-items: center; gap: 8px; font-size: 13px;
+        }
+        .legend-swatch {
+            width: 20px; height: 14px; border-radius: 3px; border: 1px solid #555;
+        }
+
+        /* Section numbering */
+        .section-num {
+            color: #569cd6; font-size: 14px; font-weight: normal;
+            margin-right: 6px;
+        }
+
+        p { margin: 8px 0; }
+    </style>
+</head>
+<body>
+
+<h1>Workflow Orchestrator &mdash; Architecture</h1>
+<p class="subtitle">IntelliJ IDEA Plugin | Kotlin 2.1.10 | IntelliJ Platform 2025.1+ | 11 Gradle Submodules (incl. AI Agent)</p>
+
+<!-- ===== TABLE OF CONTENTS ===== -->
+<div class="toc">
+    <h2>Table of Contents</h2>
+    <ol>
+        <li><a href="#module-structure">Module Structure &amp; Dependencies</a></li>
+        <li><a href="#extension-points">Extension Points</a></li>
+        <li><a href="#cross-module">Cross-Module Communication</a></li>
+        <li><a href="#data-flow-daily">Data Flow: Daily Developer Loop</a></li>
+        <li><a href="#data-flow-health">Data Flow: Health Check &rarr; Commit</a></li>
+        <li><a href="#data-flow-branch">Data Flow: Branch Change &rarr; Ticket Sync</a></li>
+        <li><a href="#data-flow-cross-tab">Data Flow: Cross-Tab Branch Awareness</a></li>
+        <li><a href="#service-layer">Service Layer &amp; ToolResult Pattern</a></li>
+        <li><a href="#service-interfaces">Service Interfaces</a></li>
+        <li><a href="#event-bus">Event Bus: All 14 Event Types</a></li>
+        <li><a href="#event-matrix">Event Subscription Matrix</a></li>
+        <li><a href="#threading">Threading Model</a></li>
+        <li><a href="#smart-poller">SmartPoller</a></li>
+        <li><a href="#external-apis">External API Integration</a></li>
+        <li><a href="#connection-pool">Connection Pooling</a></li>
+        <li><a href="#ui-toolwindow">UI: Tool Window Tabs</a></li>
+        <li><a href="#ui-panels">UI: Panel Hierarchies</a></li>
+        <li><a href="#ui-settings">UI: Settings Pages</a></li>
+        <li><a href="#ui-editor">UI: Editor Integration Points</a></li>
+        <li><a href="#ui-utilities">Shared UI Utilities</a></li>
+        <li><a href="#agent-arch">Agent Architecture (Phase 3)</a></li>
+    </ol>
+</div>
+
+<!-- ===== LEGEND ===== -->
+<div class="legend">
+    <strong>Color Legend:</strong>
+    <div class="legend-item"><div class="legend-swatch" style="background:#264f78"></div> Core / Infrastructure</div>
+    <div class="legend-item"><div class="legend-swatch" style="background:#2d4a22"></div> UI / Feature Modules</div>
+    <div class="legend-item"><div class="legend-swatch" style="background:#c47e1a"></div> Events / Event Bus</div>
+    <div class="legend-item"><div class="legend-swatch" style="background:#6b2027"></div> External Services</div>
+    <div class="legend-item"><div class="legend-swatch" style="background:#4e3a24"></div> Status Bar / Widgets</div>
+</div>
+
+<!-- ===== 1. MODULE STRUCTURE ===== -->
+<details open id="module-structure">
+    <summary><span class="section-num">1.</span> Module Structure &amp; Dependencies</summary>
+    <div class="content">
+        <p>The plugin is a modular monolith: 11 Gradle submodules with a strict dependency rule. Feature modules depend <strong>only on <code>:core</code></strong>, never on each other. The one exception is <code>:agent</code> &rarr; <code>:document</code> (for the document-extraction pipeline).</p>
+        <div class="mermaid">
+graph TD
+    root["&lt;b&gt;:root&lt;/b&gt;&lt;br/&gt;Plugin Shell"]
+    core["&lt;b&gt;:core&lt;/b&gt;&lt;br/&gt;Shared Infrastructure&lt;br/&gt;&lt;i&gt;auth, HTTP, events, settings&lt;/i&gt;"]
+    document["&lt;b&gt;:document&lt;/b&gt;&lt;br/&gt;Document Extraction"]
+    jira["&lt;b&gt;:jira&lt;/b&gt;&lt;br/&gt;Sprint &amp; Tickets"]
+    bamboo["&lt;b&gt;:bamboo&lt;/b&gt;&lt;br/&gt;CI Builds"]
+    sonar["&lt;b&gt;:sonar&lt;/b&gt;&lt;br/&gt;Code Quality"]
+    pr["&lt;b&gt;:pullrequest&lt;/b&gt;&lt;br/&gt;Pull Requests"]
+    web["&lt;b&gt;:web&lt;/b&gt;&lt;br/&gt;Web Tools"]
+    agent["&lt;b&gt;:agent&lt;/b&gt;&lt;br/&gt;AI Coding Agent"]
+
+    root --> core
+    root --> document
+    root --> jira
+    root --> bamboo
+    root --> sonar
+    root --> pr
+    root --> web
+    root --> agent
+
+    document --> core
+    jira --> core
+    bamboo --> core
+    sonar --> core
+    pr --> core
+    web --> core
+    agent --> core
+    agent -.->|"DocumentExtraction"| document
+
+    style core fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style document fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style jira fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style bamboo fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style sonar fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style pr fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style web fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style agent fill:#4a2d5e,stroke:#c586c0,color:#d4d4d4
+    style root fill:#4e3a24,stroke:#ce9178,color:#d4d4d4
+        </div>
+
+        <table>
+            <tr><th>Module</th><th>Responsibility</th></tr>
+            <tr><td><code>:core</code></td><td>Authentication, HTTP client factory, event bus, plugin settings, tool window shell, onboarding, notifications, service interfaces, LLM provider seam</td></tr>
+            <tr><td><code>:document</code></td><td>Document-extraction pipeline (PDF, Office, and binary document readers) consumed by the agent</td></tr>
+            <tr><td><code>:jira</code></td><td>Sprint dashboard (scrum + kanban), Start Work flow, branch creation, commit prefix, time tracking</td></tr>
+            <tr><td><code>:bamboo</code></td><td>Build dashboard with stage list and log viewer, background polling, build status bar widget, CVE remediation</td></tr>
+            <tr><td><code>:sonar</code></td><td>Quality tab (overview, issues, coverage), gutter markers, ExternalAnnotator, editor banners, coverage badges</td></tr>
+            <tr><td><code>:pullrequest</code></td><td>PR dashboard with list and detail views, PR creation via Bitbucket API, PR status tracking</td></tr>
+            <tr><td><code>:web</code></td><td>Web fetch and web search tools used by the agent</td></tr>
+            <tr><td><code>:agent</code></td><td>AI coding agent &mdash; ReAct loop, 52 tools, worker delegation, plan persistence, JCEF chat UI, skill system, cross-session memory; dual LLM provider (Sourcegraph Cody / native Anthropic)</td></tr>
+        </table>
+    </div>
+</details>
+
+<!-- ===== 1b. EXTENSION POINTS ===== -->
+<details id="extension-points">
+    <summary><span class="section-num">1b.</span> Extension Points</summary>
+    <div class="content">
+        <p>The plugin defines 7 custom extension points in <code>:core</code> for modular tab and feature registration.</p>
+        <table>
+            <tr><th>Extension Point</th><th>Interface</th><th>Purpose</th></tr>
+            <tr><td><code>com.workflow.orchestrator.tabProvider</code></td><td>WorkflowTabProvider</td><td>Register tool window tabs from feature modules</td></tr>
+            <tr><td><code>com.workflow.orchestrator.connectionTester</code></td><td>ConnectionTester</td><td>Register per-service connection test implementations</td></tr>
+            <tr><td><code>com.workflow.orchestrator.healthCheck</code></td><td>HealthCheckContributor</td><td>Register health check steps (compile, tests, copyright, Sonar, CVE)</td></tr>
+            <tr><td><code>com.workflow.orchestrator.statusBarWidget</code></td><td>WorkflowWidgetProvider</td><td>Register status bar widgets (ticket, build, queue)</td></tr>
+            <tr><td><code>com.workflow.orchestrator.settingsContributor</code></td><td>SettingsContributor</td><td>Register settings sub-pages from feature modules</td></tr>
+            <tr><td><code>com.workflow.orchestrator.textGenerationService</code></td><td>TextGenerationService</td><td>Cross-module AI text generation for PR descriptions and titles (used by :bamboo and :pullrequest)</td></tr>
+            <tr><td><code>com.workflow.orchestrator.createPrLauncher</code></td><td>CreatePrLauncher</td><td>Entry point for PR creation. Registered by :pullrequest. Called from :bamboo PrBar and :pullrequest PrDashboardPanel. Signature: <code>launch(project, scope, autoGenerateDescription: Boolean)</code></td></tr>
+        </table>
+    </div>
+</details>
+
+<!-- ===== 2. CROSS-MODULE COMMUNICATION ===== -->
+<details id="cross-module">
+    <summary><span class="section-num">2.</span> Cross-Module Communication</summary>
+    <div class="content">
+        <p>All cross-module communication uses the <code>EventBus</code> &mdash; a Kotlin <code>MutableSharedFlow</code> with 64-element buffer. Modules emit <code>WorkflowEvent</code> subtypes; other modules subscribe and react.</p>
+        <div class="mermaid">
+flowchart LR
+    subgraph Emitters
+        J[":jira"]
+        B[":bamboo"]
+        S[":sonar"]
+        P[":pullrequest"]
+        CO[":core"]
+    end
+
+    EB["EventBus&lt;br/&gt;SharedFlow"]
+
+    subgraph Consumers
+        J2[":jira"]
+        B2[":bamboo"]
+        S2[":sonar"]
+        P2[":pullrequest"]
+        UI["Status Bar"]
+    end
+
+    J -->|TicketChanged| EB
+    B -->|BuildFinished| EB
+    S -->|QualityGateResult| EB
+    P -->|PullRequestCreated| EB
+    CO -->|BranchChanged| EB
+
+    EB --> J2
+    EB --> B2
+    EB --> S2
+    EB --> P2
+    EB --> UI
+
+    style EB fill:#c47e1a,stroke:#dcdcaa,color:#1e1e1e
+        </div>
+    </div>
+</details>
+
+<!-- ===== 3. DAILY DEVELOPER LOOP ===== -->
+<details id="data-flow-daily">
+    <summary><span class="section-num">3.</span> Data Flow: Daily Developer Loop</summary>
+    <div class="content">
+        <p>The core workflow: pick a ticket, write code, push, wait for CI build, check quality gate.</p>
+        <div class="mermaid">
+sequenceDiagram
+    participant Dev as Developer
+    participant Sprint as Sprint Tab
+    participant Jira as Jira Server
+    participant Git as Git (Local)
+    participant BB as Bitbucket
+    participant Build as Build Tab
+    participant Bamboo as Bamboo Server
+    participant Quality as Quality Tab
+    participant Sonar as SonarQube
+
+    Dev->>Sprint: Select ticket PROJ-123
+    Sprint->>Jira: GET /rest/agile/.../issue
+    Jira-->>Sprint: Ticket details
+    Dev->>Sprint: Click "Start Work"
+    Sprint->>BB: Create branch feature/PROJ-123
+    Sprint->>Jira: POST /transitions (In Progress)
+    Sprint->>Git: GitBrancher.checkoutNewBranch()
+
+    Note over Dev: Developer writes code...
+
+    Dev->>Git: Commit with prefix "PROJ-123: ..."
+    Dev->>Git: Push to Bitbucket
+
+    Note over Bamboo: CI build triggered
+
+    Bamboo-->>Build: Polling detects build
+    Build->>Build: emit(BuildFinished)
+    Bamboo->>Sonar: Analysis runs
+    Sonar-->>Quality: Data available
+    Quality->>Quality: emit(QualityGateResult)
+        </div>
+    </div>
+</details>
+
+<!-- ===== 4. HEALTH CHECK ===== -->
+<details id="data-flow-health">
+    <summary><span class="section-num">4.</span> Data Flow: Health Check &rarr; Commit</summary>
+    <div class="content">
+        <p>Pre-commit gates: Maven compile, tests, copyright headers, SonarQube gate, and CVE scan all run in parallel before allowing a commit.</p>
+        <div class="mermaid">
+sequenceDiagram
+    participant Dev as Developer
+    participant VCS as VcsCheckinHandler
+    participant HC as HealthCheckService
+    participant Maven as Maven Runner
+    participant Copy as Copyright Enforcer
+    participant Sonar as SonarQube
+    participant CVE as CVE Checker
+
+    Dev->>VCS: Click "Commit"
+    VCS->>HC: runHealthChecks()
+    HC->>HC: emit(HealthCheckStarted)
+
+    par Parallel checks
+        HC->>Maven: Incremental compile
+        Maven-->>HC: Result
+    and
+        HC->>Maven: Run tests
+        Maven-->>HC: Result
+    and
+        HC->>Copy: Check headers
+        Copy-->>HC: Result
+    and
+        HC->>Sonar: Quality gate
+        Sonar-->>HC: Result
+    and
+        HC->>CVE: Scan pom.xml
+        CVE-->>HC: Result
+    end
+
+    alt All pass
+        HC->>HC: emit(HealthCheckFinished, passed=true)
+        HC-->>VCS: Allow commit
+    else Any fails
+        HC->>HC: emit(HealthCheckFinished, passed=false)
+        HC-->>VCS: Block commit
+    end
+        </div>
+    </div>
+</details>
+
+<!-- ===== 5. BRANCH CHANGE ===== -->
+<details id="data-flow-branch">
+    <summary><span class="section-num">5.</span> Data Flow: Branch Change &rarr; Ticket Sync</summary>
+    <div class="content">
+        <p>Switching git branches auto-resolves the ticket ID from the branch name and updates the active ticket across all tabs.</p>
+        <div class="mermaid">
+flowchart TD
+    A["Git branch change"] --> B["BranchChangeListener"]
+    B --> C["emit(BranchChanged)"]
+    C --> D["ActiveTicketService"]
+    D --> E{"Branch matches pattern?"}
+    E -->|Yes| F["Extract ticket ID"]
+    E -->|No| G["Clear active ticket"]
+    F --> H["Jira API: GET ticket"]
+    H --> I["Update PluginSettings"]
+    I --> J["emit(TicketChanged)"]
+    J --> K["Status Bar"]
+    J --> L["Sprint Tab"]
+    J --> M["Commit Prefix"]
+    J --> N["Build Tab"]
+    G --> O["Clear settings"]
+    O --> K
+
+    style A fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style C fill:#c47e1a,stroke:#dcdcaa,color:#1e1e1e
+    style J fill:#c47e1a,stroke:#dcdcaa,color:#1e1e1e
+    style K fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style L fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style M fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style N fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+        </div>
+    </div>
+</details>
+
+<!-- ===== 6. CROSS-TAB AWARENESS ===== -->
+<details id="data-flow-cross-tab">
+    <summary><span class="section-num">6.</span> Data Flow: Cross-Tab Branch Awareness</summary>
+    <div class="content">
+        <p>Selecting a PR in the PR tab filters the Quality and Build tabs to the relevant branch. Build completion triggers Quality tab refresh.</p>
+        <div class="mermaid">
+flowchart LR
+    PRS["PR Selected"] -->|"emit(PrSelected)"| EB["EventBus"]
+    EB --> QT["Quality Tab: filter to branch"]
+    EB --> BT["Build Tab: filter to branch"]
+
+    BF["BuildFinished"] -->|"EventBus"| QR["Quality Tab: refresh data"]
+
+    style EB fill:#c47e1a,stroke:#dcdcaa,color:#1e1e1e
+    style PRS fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style BF fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style QT fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style BT fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style QR fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+        </div>
+    </div>
+</details>
+
+<!-- ===== 7. SERVICE LAYER ===== -->
+<details id="service-layer">
+    <summary><span class="section-num">7.</span> Service Layer &amp; ToolResult Pattern</summary>
+    <div class="content">
+        <p>Every service method returns <code>ToolResult&lt;T&gt;</code> with typed <code>data</code> for UI panels and a text <code>summary</code> for logging and notifications.</p>
+        <div class="mermaid">
+classDiagram
+    class ToolResultT {
+        +T data
+        +String summary
+        +Boolean isError
+        +String hint
+        +Int tokenEstimate
+        +success(data, summary, hint)$
+        +error(summary, hint)$
+    }
+
+    class UIPanel {
+        Uses data T
+        Renders structured content
+    }
+
+    ToolResultT --> UIPanel : data
+        </div>
+
+        <h3>Service Architecture Chain</h3>
+        <div class="mermaid">
+flowchart TD
+    subgraph Consumer
+        UI["UI Panels"]
+    end
+
+    subgraph "Service Interfaces (in :core)"
+        JS["JiraService"]
+        BS["BambooService"]
+        SS["SonarService"]
+        BBS["BitbucketService"]
+    end
+
+    subgraph "Implementations (in feature modules)"
+        JSI["JiraServiceImpl"]
+        BSI["BambooServiceImpl"]
+        SSI["SonarServiceImpl"]
+        BBSI["BitbucketServiceImpl"]
+    end
+
+    subgraph "API Clients"
+        JC["JiraApiClient"]
+        BC["BambooApiClient"]
+        SC["SonarApiClient"]
+        BBC["BitbucketApiClient"]
+    end
+
+    subgraph "HTTP Layer"
+        HCF["HttpClientFactory"]
+        SP["sharedPool + sharedCache"]
+    end
+
+    UI --> JS & BS & SS & BBS
+    AI --> JS & BS & SS & BBS
+    JS --> JSI --> JC --> HCF
+    BS --> BSI --> BC --> HCF
+    SS --> SSI --> SC --> HCF
+    BBS --> BBSI --> BBC --> HCF
+    HCF --> SP
+
+    style UI fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style AI fill:#4e3a24,stroke:#ce9178,color:#d4d4d4
+    style HCF fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style SP fill:#264f78,stroke:#569cd6,color:#d4d4d4
+        </div>
+
+        <h3>Extension-Point Glue Folders</h3>
+        <p>Folders <code>vcs/</code>, <code>search/</code>, <code>tasks/</code>, <code>run/</code>, and <code>settings/</code> are IntelliJ extension-point integrations. They must delegate all HTTP and business logic to the module&rsquo;s <code>service/</code> layer &mdash; no direct <code>ApiClient</code> construction, no raw OkHttp, no <code>runBlocking</code> in Swing. The Phase 2 audit (2026-04-24) enforced this across <code>:jira</code> and <code>:bamboo</code>. After Phase 2, all Jira HTTP goes through <code>HttpClientFactory.clientFor(ServiceType.JIRA)</code>, enabling Phase 3 caching to install at a single interceptor point.</p>
+    </div>
+</details>
+
+<!-- ===== 8. SERVICE INTERFACES ===== -->
+<details id="service-interfaces">
+    <summary><span class="section-num">8.</span> Service Interfaces</summary>
+    <div class="content">
+        <div class="mermaid">
+classDiagram
+    class JiraService {
+        &lt;&lt;interface&gt;&gt;
+        +getTicket(key) ToolResult
+        +getTransitions(key) ToolResult
+        +transition(key, id, fields, comment) ToolResult
+        +addComment(key, body) ToolResult
+        +logWork(key, timeSpent, comment) ToolResult
+        +getComments(key) ToolResult
+        +testConnection() ToolResult
+    }
+
+    class BambooService {
+        &lt;&lt;interface&gt;&gt;
+        +getLatestBuild(planKey) ToolResult
+        +getBuild(buildKey) ToolResult
+        +triggerBuild(planKey, variables) ToolResult
+        +getBuildLog(resultKey) ToolResult
+        +getTestResults(resultKey) ToolResult
+        +rerunFailedJobs(planKey, num) ToolResult
+        +getPlanVariables(planKey) ToolResult
+        +triggerStage(planKey, vars, stage) ToolResult
+        +testConnection() ToolResult
+    }
+
+    class SonarService {
+        &lt;&lt;interface&gt;&gt;
+        +getIssues(projectKey, filePath) ToolResult
+        +getQualityGateStatus(projectKey) ToolResult
+        +getCoverage(projectKey) ToolResult
+        +searchProjects(query) ToolResult
+        +getAnalysisTasks(projectKey) ToolResult
+        +testConnection() ToolResult
+    }
+
+    class BitbucketService {
+        &lt;&lt;interface&gt;&gt;
+        +createPullRequest(title, desc, from, to) ToolResult
+        +testConnection() ToolResult
+    }
+        </div>
+
+        <h3>Module-Internal Services</h3>
+        <table>
+            <tr><th>Module</th><th>Service</th><th>Responsibility</th></tr>
+            <tr><td><code>:jira</code></td><td>SprintService</td><td>Fetch sprint tickets, filter by assignee, board type handling</td></tr>
+            <tr><td><code>:jira</code></td><td>ActiveTicketService</td><td>Resolve branch name to ticket ID, manage active ticket state</td></tr>
+            <tr><td><code>:jira</code></td><td>BranchingService</td><td>Generate branch names, create branches on Bitbucket + local</td></tr>
+            <tr><td><code>:jira</code></td><td>CommitPrefixService</td><td>Inject ticket ID prefix into commit messages</td></tr>
+            <tr><td><code>:bamboo</code></td><td>BuildMonitorService</td><td>Background polling for build status changes</td></tr>
+            <tr><td><code>:bamboo</code></td><td>PlanDetectionService</td><td>Auto-detect Bamboo plan key from project</td></tr>
+            <tr><td><code>:bamboo</code></td><td>CveRemediationService</td><td>Scan pom.xml for CVEs, suggest version bumps</td></tr>
+            <tr><td><code>:pullrequest</code></td><td>PrListService</td><td>Fetch and filter user's pull requests</td></tr>
+            <tr><td><code>:pullrequest</code></td><td>PrDetailService</td><td>Fetch PR details, diff, activities, changed files</td></tr>
+            <tr><td><code>:pullrequest</code></td><td>PrActionService</td><td>Merge, approve, decline, and update PRs</td></tr>
+            <tr><td><code>:sonar</code></td><td>SonarDataService</td><td>Cache and refresh Sonar data</td></tr>
+        </table>
+    </div>
+</details>
+
+<!-- ===== 9. EVENT BUS ===== -->
+<details id="event-bus">
+    <summary><span class="section-num">9.</span> Event Bus: All 14 Event Types</summary>
+    <div class="content">
+        <p>The <code>EventBus</code> is a project-level service backed by <code>MutableSharedFlow&lt;WorkflowEvent&gt;</code> (replay=0, buffer=64).</p>
+        <div class="mermaid">
+flowchart LR
+    subgraph "Build Events"
+        BF["BuildFinished"]
+        BLR["BuildLogReady"]
+    end
+
+    subgraph "Quality Events"
+        QGR["QualityGateResult"]
+        CU["CoverageUpdated"]
+    end
+
+    subgraph "Health Check Events"
+        HCS["HealthCheckStarted"]
+        HCF["HealthCheckFinished"]
+    end
+
+    subgraph "PR Events"
+        PRC["PullRequestCreated"]
+        PRU["PullRequestUpdated"]
+        PRM["PullRequestMerged"]
+        PRD["PullRequestDeclined"]
+        PRA["PullRequestApproved"]
+        PRS["PrSelected"]
+    end
+
+    subgraph "Ticket/Branch Events"
+        TC["TicketChanged"]
+        BC["BranchChanged"]
+    end
+        </div>
+    </div>
+</details>
+
+<!-- ===== 10. EVENT MATRIX ===== -->
+<details id="event-matrix">
+    <summary><span class="section-num">10.</span> Event Subscription Matrix</summary>
+    <div class="content">
+        <div class="mermaid">
+flowchart LR
+    subgraph Emitters
+        E_B[":bamboo"]
+        E_S[":sonar"]
+        E_CO[":core"]
+        E_P[":pullrequest"]
+        E_J[":jira"]
+    end
+
+    EB(("EventBus"))
+
+    subgraph Consumers
+        C_SP["Sprint Tab"]
+        C_BU["Build Tab"]
+        C_QU["Quality Tab"]
+        C_PR["PR Tab"]
+        C_SB["Status Bar"]
+    end
+
+    E_B -->|"BuildFinished, BuildLogReady"| EB
+    E_S -->|"QualityGateResult, CoverageUpdated"| EB
+    E_CO -->|"HealthCheck*, BranchChanged"| EB
+    E_P -->|"PullRequest*, PrSelected"| EB
+    E_J -->|"TicketChanged"| EB
+
+    EB --> C_SP & C_BU & C_QU & C_PR & C_SB
+
+    style EB fill:#c47e1a,stroke:#dcdcaa,color:#1e1e1e
+        </div>
+
+        <table>
+            <tr><th>Event</th><th>Emitted By</th><th>Consumed By</th></tr>
+            <tr><td>BuildFinished</td><td>:bamboo</td><td>Build Tab, Quality Tab, Status Bar, Project Tree</td></tr>
+            <tr><td>BuildLogReady</td><td>:bamboo</td><td>Build Tab (log viewer)</td></tr>
+            <tr><td>QualityGateResult</td><td>:sonar</td><td>Quality Tab, Status Bar</td></tr>
+            <tr><td>CoverageUpdated</td><td>:sonar</td><td>Quality Tab, Editor Gutter</td></tr>
+            <tr><td>HealthCheckStarted</td><td>:core</td><td>Status Bar (progress)</td></tr>
+            <tr><td>HealthCheckFinished</td><td>:core</td><td>VcsCheckinHandler</td></tr>
+            <tr><td>PullRequestCreated</td><td>:pullrequest</td><td>PR Tab</td></tr>
+            <tr><td>PullRequestUpdated</td><td>:pullrequest</td><td>PR Tab</td></tr>
+            <tr><td>PullRequestMerged</td><td>:pullrequest</td><td>PR Tab, Jira, Status Bar</td></tr>
+            <tr><td>PullRequestDeclined</td><td>:pullrequest</td><td>PR Tab, Status Bar</td></tr>
+            <tr><td>PullRequestApproved</td><td>:pullrequest</td><td>PR Tab</td></tr>
+            <tr><td>PrSelected</td><td>:pullrequest</td><td>Quality Tab, Build Tab</td></tr>
+            <tr><td>TicketChanged</td><td>:jira</td><td>Sprint Tab, Status Bar, Commit Prefix, Build Tab</td></tr>
+            <tr><td>BranchChanged</td><td>:core</td><td>ActiveTicketService, PR Tab, Build Tab</td></tr>
+        </table>
+    </div>
+</details>
+
+<!-- ===== 11. THREADING MODEL ===== -->
+<details id="threading">
+    <summary><span class="section-num">11.</span> Threading Model</summary>
+    <div class="content">
+        <p>IntelliJ enforces strict threading: never block the EDT, never write off the EDT. The plugin uses three execution contexts.</p>
+        <div class="mermaid">
+flowchart TD
+    subgraph EDT ["EDT (Event Dispatch Thread)"]
+        UI_UP["UI Updates"]
+        WRITE["WriteCommandAction"]
+        SWING["Swing Callbacks"]
+    end
+
+    subgraph IO ["Dispatchers.IO"]
+        API["API Calls (suspend fun)"]
+        HTTP["HTTP Requests"]
+        FILE["File I/O"]
+    end
+
+    subgraph BG ["Background Pool"]
+        POLL["Build Polling (service-injected cs)"]
+        HEALTH["Health Check (runBackgroundableTask)"]
+        AGENT_IO["Agent LLM stream (Dispatchers.IO)"]
+    end
+
+    SWING -->|"launch(IO)"| API
+    API -->|"withContext(EDT)"| UI_UP
+    POLL -->|"withContext(EDT)"| UI_UP
+    API -->|"WriteCommandAction"| WRITE
+
+    style EDT fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style IO fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style BG fill:#4e3a24,stroke:#ce9178,color:#d4d4d4
+        </div>
+
+        <h3>Common Pattern</h3>
+        <div class="mermaid">
+flowchart LR
+    BTN["Button Click (EDT)"] --> BG2["launch(IO)"] --> API2["API Call"] --> PROC["Process"] --> EDT2["withContext(EDT)"] --> UPD["Update Panel"]
+
+    style BTN fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style BG2 fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style API2 fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style PROC fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style EDT2 fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style UPD fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+        </div>
+
+        <h3>Service &amp; Threading Conventions (Phase 4)</h3>
+        <p>Canonical patterns enforced across all modules. Migration history in <code>docs/architecture/phase4-prong-{a,c,d-grep}-plan.md</code>; status in <code>phase4-parked-prongs.md</code>.</p>
+        <ul>
+            <li><strong>Service-injected scope (2024.1+).</strong> <code>@Service</code> constructors take <code>cs: CoroutineScope</code>; the platform owns lifecycle and cancels on project close. Do not allocate <code>CoroutineScope(SupervisorJob() + …)</code> inside services. Non-service classes (e.g. <code>AgentController</code>) consolidate fire-and-forget launches onto a single field scope cancelled in <code>dispose()</code>.</li>
+            <li><strong><code>runBlocking</code> policy.</strong> Forbidden on EDT and inside JCEF bridge handlers. On background threads (<code>Task.Backgroundable.run</code>, <code>executeOnPooledThread</code>, <code>runBackgroundableTask</code>, <code>ExternalAnnotator.doAnnotate</code>, <code>SearchEverywhereContributor.fetchWeightedElements</code>), use <code>runBlockingCancellable { … }</code> so <code>ProgressIndicator</code> cancel propagates.</li>
+            <li><strong>Read-action decision tree.</strong> <code>ReadAction.compute / ReadAction.run / runReadAction</code> are deprecated for 2026.1. Pick: <code>readAction { }</code> (default suspend, writes-may-cancel) / <code>smartReadAction(project) { }</code> (waits for indexing) / <code>readActionBlocking { }</code> (write-priority blocking from suspend, EDT-affine reads). Two intentional <code>runReadAction { }</code> survivors with TODOs: <code>jira/ui/CurrentWorkSection.kt:185</code> (non-suspend MouseAdapter) and <code>agent/ide/IdeContextDetector.kt:114</code> (synchronous <code>@Service.init { }</code> chain).</li>
+            <li><strong>Tool-window dispose cascade.</strong> <code>WorkflowToolWindowFactory</code> wires <code>content.setDisposer(panel)</code> for tabs whose panel is <code>Disposable</code>; <code>Disposer.register(this, child)</code> inside dashboards completes the chain into nested panels.</li>
+            <li><strong>Build-cache trap.</strong> Commits that flip a lambda type to or from <code>suspend</code> can leave Gradle compile-avoidance with stale <code>Function0</code> bytecode (<code>NoSuchMethodError</code> at test runtime). Run with <code>--no-build-cache</code> (and <code>--rerun-tasks</code> for reused tests). See root <code>CLAUDE.md</code> &sect; Rebase.</li>
+        </ul>
+
+        <h3>Anti-Patterns</h3>
+        <table>
+            <tr><th>Anti-Pattern</th><th>Problem</th><th>Fix</th></tr>
+            <tr><td><code>runBlocking</code> on EDT (or in JCEF bridge handler)</td><td>Freezes IDE</td><td><code>cs.launch(Dispatchers.EDT) { … }</code></td></tr>
+            <tr><td><code>runBlocking</code> on background thread</td><td>Loses <code>ProgressIndicator</code> cancel</td><td><code>runBlockingCancellable { … }</code></td></tr>
+            <tr><td><code>Thread.sleep()</code> on EDT</td><td>Freezes IDE</td><td><code>delay()</code> in coroutine</td></tr>
+            <tr><td><code>CoroutineScope(SupervisorJob() + …)</code> field in <code>@Service</code></td><td>Lifecycle leak</td><td>Inject <code>cs: CoroutineScope</code> constructor parameter</td></tr>
+            <tr><td><code>ReadAction.compute / runReadAction</code> from suspend code</td><td>Deprecated 2026.1; non-cancellable</td><td><code>readAction { }</code> / <code>smartReadAction(project) { }</code> / <code>readActionBlocking { }</code></td></tr>
+            <tr><td>Writing PSI off EDT</td><td>IncorrectOperationException</td><td><code>WriteCommandAction</code></td></tr>
+            <tr><td>Updating Swing off EDT</td><td>Race conditions</td><td><code>withContext(Dispatchers.EDT)</code></td></tr>
+            <tr><td><code>SwingWorker</code></td><td>No structured concurrency</td><td>Service-injected <code>cs.launch { }</code></td></tr>
+        </table>
+
+        <h3>Workflow Context Service (Phase 5)</h3>
+        <p>Single source of truth for active ticket, focused PR, and editor-derived branch/repo/module across all 4 workflow tool-window tabs and the agent. Plan: <code>docs/architecture/phase5-workflow-context-plan.md</code>. Spec: <code>docs/architecture/workflow-context-design.md</code>.</p>
+        <ul>
+            <li><strong>StateFlow surface.</strong> <code>WorkflowContextService.state: StateFlow&lt;WorkflowContext&gt;</code> + projections (<code>activeTicketFlow</code>, <code>interactionModeFlow</code>). Panels subscribe; they MUST NOT resolve workflow fields locally.</li>
+            <li><strong>Mutex-serialized mutators.</strong> <code>setActiveTicket</code>, <code>focusPr</code>, and the internal <code>recomputeFromEditor</code> all acquire a project-scoped <code>cascadeMutex</code>. Each cascade composes the next <code>WorkflowContext</code> immutably and writes <code>_state.value =</code> exactly once &mdash; single-merged-emission invariant (spec &sect;4.4).</li>
+            <li><strong>Cross-module bridges.</strong> Two new EPs in <code>:core</code> &mdash; <code>openPrLister</code> (implemented by <code>:pullrequest</code>) for <code>setActiveTicket</code> auto-seed; <code>latestBuildLookup</code> (implemented by <code>:bamboo</code>) for <code>focusPr</code> cascade. Avoids module-cycle while keeping HTTP off <code>:core</code>.</li>
+            <li><strong>Legacy event bridge.</strong> <code>WorkflowEventMirror</code> is a one-way <code>EventBus.events &rarr; service.mutator</code> adapter, installed at startup by <code>WorkflowContextProjectActivity</code> (<code>postStartupActivity</code>). State-equality guard prevents loops; mutators never emit events.</li>
+            <li><strong>Persistence.</strong> Anchor (<code>activeTicket</code>) persisted to <code>PluginSettings</code> before any suspend point in <code>setActiveTicket</code>. Focus chain (<code>focusPr</code>, <code>focusBuild</code>, <code>focusQualityScope</code>) is session-only by design.</li>
+            <li><strong>Read-only mode UI.</strong> <code>ReadOnlyBanner</code> + <code>bindLiveOnlyEnablement</code> (in <code>core/workflow/ui/</code>) gate line-anchored interactions when <code>focusPr.fromBranch != activeBranch</code>. Banner wired into Build / Quality / PrDetail panels (see Phase 5 &sect;7).</li>
+            <li><strong>Agent injection.</strong> <code>EnvironmentDetailsBuilder</code> appends a <code>&lt;workflow_context&gt;</code> block (read-only) when state is non-empty. <code>MentionSearchProvider.searchTickets</code> falls back to the canonical active ticket on blank/<em>active</em>/<em>current</em> queries.</li>
+        </ul>
+    </div>
+</details>
+
+<!-- ===== 11b. SMART POLLER ===== -->
+<details id="smart-poller">
+    <summary><span class="section-num">11b.</span> SmartPoller</summary>
+    <div class="content">
+        <p><code>SmartPoller</code> (in <code>:core</code>) handles all background polling with activity-aware optimizations.</p>
+        <table>
+            <tr><th>Feature</th><th>Details</th></tr>
+            <tr><td>Exponential backoff</td><td>1.5x (build polling) or 2x (queue polling) on consecutive unchanged responses</td></tr>
+            <tr><td>Jitter</td><td>&plusmn;10% random jitter to prevent thundering herd</td></tr>
+            <tr><td>Visibility gating</td><td>4x interval when tab is hidden; immediate poll + reset on visibility</td></tr>
+            <tr><td>Activity reset</td><td>Returns to base interval on user interaction</td></tr>
+            <tr><td>Power-save</td><td>Stops polling when IDE is in power-save mode</td></tr>
+        </table>
+        <div class="mermaid">
+flowchart LR
+    BASE["Base Interval<br/>(e.g. 10s)"] --> POLL["Poll"]
+    POLL --> CHK{"Data changed?"}
+    CHK -->|Yes| BASE
+    CHK -->|No| BACK["Backoff<br/>(interval * 1.5x)"]
+    BACK --> JITTER["Add jitter &plusmn;10%"]
+    JITTER --> VIS{"Tab visible?"}
+    VIS -->|Yes| POLL
+    VIS -->|No| HIDDEN["interval * 4x"]
+    HIDDEN --> POLL
+
+    style BASE fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style POLL fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style BACK fill:#4e3a24,stroke:#ce9178,color:#d4d4d4
+    style HIDDEN fill:#4e3a24,stroke:#ce9178,color:#d4d4d4
+        </div>
+    </div>
+</details>
+
+<!-- ===== 12. EXTERNAL APIs ===== -->
+<details id="external-apis">
+    <summary><span class="section-num">12.</span> External API Integration</summary>
+    <div class="content">
+        <p>All backend services are self-hosted/on-premise; the agent's LLM provider is either a self-hosted Sourcegraph Cody instance or the native Anthropic Messages API. Every integration communicates over HTTPS REST.</p>
+        <div class="mermaid">
+flowchart TD
+    subgraph Plugin
+        HCF["HttpClientFactory"]
+        POOL["ConnectionPool (5 idle, 3min)"]
+        CACHE["Cache (10MB ETag/304)"]
+        AUTH["AuthInterceptor"]
+        RETRY["RetryInterceptor"]
+
+        HCF --> POOL --> AUTH --> RETRY
+        HCF --> CACHE
+    end
+
+    subgraph External
+        JIRA["Jira Server (Bearer)"]
+        BAMBOO["Bamboo Server (Bearer)"]
+        SONAR["SonarQube (Bearer)"]
+        BB["Bitbucket Server (Bearer)"]
+        LLM["LLM Provider&lt;br/&gt;Sourcegraph Cody (token) / Anthropic (x-api-key)"]
+    end
+
+    RETRY -->|HTTPS| JIRA
+    RETRY -->|HTTPS| BAMBOO
+    RETRY -->|HTTPS| SONAR
+    RETRY -->|HTTPS| BB
+    RETRY -->|HTTPS| LLM
+
+    style JIRA fill:#6b2027,stroke:#f48771,color:#d4d4d4
+    style BAMBOO fill:#6b2027,stroke:#f48771,color:#d4d4d4
+    style SONAR fill:#6b2027,stroke:#f48771,color:#d4d4d4
+    style BB fill:#6b2027,stroke:#f48771,color:#d4d4d4
+    style LLM fill:#6b2027,stroke:#f48771,color:#d4d4d4
+    style HCF fill:#264f78,stroke:#569cd6,color:#d4d4d4
+        </div>
+
+        <h3>Authentication Methods</h3>
+        <table>
+            <tr><th>Service</th><th>Auth Type</th><th>Header</th><th>Storage</th></tr>
+            <tr><td>Jira Server</td><td>Bearer PAT</td><td><code>Authorization: Bearer &lt;PAT&gt;</code></td><td>PasswordSafe</td></tr>
+            <tr><td>Bamboo Server</td><td>Bearer PAT</td><td><code>Authorization: Bearer &lt;PAT&gt;</code></td><td>PasswordSafe</td></tr>
+            <tr><td>SonarQube</td><td>Bearer Token</td><td><code>Authorization: Bearer &lt;token&gt;</code></td><td>PasswordSafe</td></tr>
+            <tr><td>Bitbucket Server</td><td>Bearer Token</td><td><code>Authorization: Bearer &lt;token&gt;</code></td><td>PasswordSafe</td></tr>
+            <tr><td>Sourcegraph Cody</td><td>Access Token</td><td><code>Authorization: token &lt;token&gt;</code></td><td>PasswordSafe</td></tr>
+            <tr><td>Anthropic</td><td>API Key</td><td><code>x-api-key: &lt;key&gt;</code> + <code>anthropic-version: 2023-06-01</code></td><td>PasswordSafe</td></tr>
+        </table>
+    </div>
+</details>
+
+<!-- ===== 13. CONNECTION POOLING ===== -->
+<details id="connection-pool">
+    <summary><span class="section-num">13.</span> Connection Pooling</summary>
+    <div class="content">
+        <p>All per-service <code>OkHttpClient</code> instances share a single connection pool and cache via <code>OkHttpClient.newBuilder()</code>.</p>
+        <div class="mermaid">
+flowchart LR
+    subgraph HttpClientFactory
+        BASE["Base OkHttpClient"]
+        BASE --> JC["Jira Client (Bearer)"]
+        BASE --> BC["Bamboo Client (Bearer)"]
+        BASE --> SC["Sonar Client (Bearer)"]
+        BASE --> BBC["Bitbucket Client (Bearer)"]
+    end
+
+    subgraph Shared
+        CP["ConnectionPool: 5 idle, 3min TTL"]
+        HC["HTTP Cache: 10MB, ETag/304"]
+    end
+
+    BASE --> CP
+    BASE --> HC
+
+    style CP fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style HC fill:#264f78,stroke:#569cd6,color:#d4d4d4
+        </div>
+    </div>
+</details>
+
+<!-- ===== 14. TOOL WINDOW TABS ===== -->
+<details id="ui-toolwindow">
+    <summary><span class="section-num">14.</span> UI: Tool Window Tabs</summary>
+    <div class="content">
+        <p>One tool window named "Workflow", bottom-docked, 5 tabs (four workflow tabs plus the Agent tab). Each is contributed by a <code>WorkflowTabProvider</code> extension point.</p>
+        <div class="mermaid">
+graph TD
+    TW["Workflow Tool Window"]
+    TW --> T1["Sprint (order=0)"]
+    TW --> T2["Build (order=1)"]
+    TW --> T3["PR (order=2)"]
+    TW --> T4["Quality (order=3)"]
+    TW --> T5["Agent (order=5)"]
+
+    T1 --> T1P["SprintTabProvider / SprintDashboardPanel"]
+    T2 --> T2P["BuildTabProvider / BuildDashboardPanel"]
+    T3 --> T3P["PrTabProvider / PrDashboardPanel"]
+    T4 --> T4P["QualityTabProvider / QualityDashboardPanel"]
+    T5 --> T5P["AgentTabProvider / AgentDashboardPanel"]
+
+    style TW fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style T1 fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style T2 fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style T3 fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style T4 fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style T5 fill:#4a2d5e,stroke:#c586c0,color:#d4d4d4
+        </div>
+    </div>
+</details>
+
+<!-- ===== 15. PANEL HIERARCHIES ===== -->
+<details id="ui-panels">
+    <summary><span class="section-num">15.</span> UI: Panel Hierarchies</summary>
+    <div class="content">
+        <h3>Sprint Tab</h3>
+        <div class="mermaid">
+graph TD
+    SP["SprintDashboardPanel"] --> TL["Ticket List (JBList)"]
+    SP --> TD2["TicketDetailPanel"]
+    TD2 --> TI["Ticket Info"]
+    TD2 --> TA["Actions: Start Work, Transition, Log Time"]
+    style SP fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+        </div>
+
+        <h3>Build Tab</h3>
+        <div class="mermaid">
+graph TD
+    BD["BuildDashboardPanel"] --> BL["Build List (JBTable)"]
+    BD --> BS["JBSplitter"]
+    BS --> SL["StageListPanel"]
+    BS --> SD["StageDetailPanel (logs, tests)"]
+    style BD fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+        </div>
+
+        <h3>Quality Tab</h3>
+        <div class="mermaid">
+graph TD
+    QD["QualityDashboardPanel"] --> OV["OverviewPanel (gate, metrics)"]
+    QD --> IL["IssueListPanel (JBTable)"]
+    QD --> CT["CoverageTablePanel (JBTable)"]
+    style QD fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+        </div>
+    </div>
+</details>
+
+<!-- ===== 16. SETTINGS ===== -->
+<details id="ui-settings">
+    <summary><span class="section-num">16.</span> UI: Settings Pages</summary>
+    <div class="content">
+        <div class="mermaid">
+graph TD
+    ROOT["Tools &gt; Workflow Orchestrator"] --> GEN["General"]
+    ROOT --> WF["Workflow"]
+    ROOT --> CICD["CI/CD"]
+    ROOT --> AI["AI &amp; Advanced"]
+
+    GEN --> G1["Board ID / Type / Name"]
+    GEN --> G2["Module toggles"]
+    GEN --> G3["Service URLs + PATs"]
+
+    WF --> W1["Branch patterns"]
+    WF --> W2["Commit prefix, plan keys"]
+    WF --> W3["Time tracking config"]
+
+    CICD --> CD1["Bamboo plans"]
+    CICD --> CD3["Polling intervals"]
+
+    AI --> A1["LLM provider (Sourcegraph Cody / Anthropic) &amp; credentials"]
+    AI --> A2["HTTP timeouts"]
+    AI --> A3["Health check toggles"]
+
+    style ROOT fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style GEN fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style WF fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style CICD fill:#264f78,stroke:#569cd6,color:#d4d4d4
+    style AI fill:#264f78,stroke:#569cd6,color:#d4d4d4
+        </div>
+    </div>
+</details>
+
+<!-- ===== 17. EDITOR INTEGRATION ===== -->
+<details id="ui-editor">
+    <summary><span class="section-num">17.</span> UI: Editor Integration Points</summary>
+    <div class="content">
+        <div class="mermaid">
+flowchart LR
+    subgraph Editor
+        GUTTER["Gutter Markers"]
+        ANNOT["Inline Annotations"]
+        BANNER["Editor Banners"]
+        INTENT["Quick Fixes Alt+Enter"]
+    end
+
+    subgraph Project
+        TREE_B["Build Status Badges"]
+        TREE_C["Coverage Badges"]
+    end
+
+    subgraph StatusBar
+        SB_T["Ticket: PROJ-123"]
+        SB_B["Build Status"]
+        SB_Q["Queue Position"]
+    end
+
+    GUTTER --> G1["Red: blocker/critical"]
+    GUTTER --> G2["Yellow: major"]
+    GUTTER --> G3["Grey: minor"]
+    GUTTER --> G4["Fix with AI Agent"]
+
+    ANNOT --> A1["ExternalAnnotator (3-phase async)"]
+
+    BANNER --> B1["EditorNotificationProvider"]
+
+    INTENT --> I1["CVE version bump in pom.xml"]
+
+    style GUTTER fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style ANNOT fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style BANNER fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style INTENT fill:#2d4a22,stroke:#6a9955,color:#d4d4d4
+    style SB_T fill:#4e3a24,stroke:#ce9178,color:#d4d4d4
+    style SB_B fill:#4e3a24,stroke:#ce9178,color:#d4d4d4
+    style SB_Q fill:#4e3a24,stroke:#ce9178,color:#d4d4d4
+        </div>
+
+        <h3>Gutter Marker Details</h3>
+        <table>
+            <tr><th>Type</th><th>Size</th><th>Trigger</th></tr>
+            <tr><td>Sonar severity (red/yellow/grey)</td><td>12x12 Classic, 14x14 New UI</td><td>ExternalAnnotator result</td></tr>
+            <tr><td>Fix with AI Agent</td><td>Standard icon size</td><td>Sonar issue present</td></tr>
+        </table>
+    </div>
+</details>
+
+<!-- ===== 18. SHARED UI UTILITIES ===== -->
+<details id="ui-utilities">
+    <summary><span class="section-num">18.</span> Shared UI Utilities</summary>
+    <div class="content">
+        <p>These shared components are defined in <code>:core</code> and used across all feature modules for consistent look and feel.</p>
+        <table>
+            <tr><th>Utility</th><th>Purpose</th></tr>
+            <tr><td><code>StatusColors</code></td><td>JBColor constants: SUCCESS, ERROR, WARNING, INFO, LINK, OPEN, MERGED, DECLINED, SECONDARY_TEXT</td></tr>
+            <tr><td><code>TimeFormatter</code></td><td>Relative time ("2h ago") and absolute time formatting for timestamps</td></tr>
+            <tr><td><code>EmptyStatePanel</code></td><td>Standardized empty state with message text and action link for all tabs</td></tr>
+        </table>
+    </div>
+</details>
+
+<!-- ===== 19. AGENT ARCHITECTURE ===== -->
+<details id="agent-arch">
+    <summary><span class="section-num">19.</span> Agent Architecture (Phase 3)</summary>
+    <div class="content">
+
+        <h3>Overview</h3>
+        <p>The <code>:agent</code> module adds an AI coding assistant powered by a dual LLM provider &mdash; a Sourcegraph Cody instance or the native Anthropic API, resolved through a provider seam in <code>:core</code>. It features a ReAct loop with 52 tools, LLM-controlled worker delegation, interactive planning, cross-session memory, and user-extensible skills.</p>
+
+        <h3>Agent ReAct Loop</h3>
+        <div class="mermaid">
+graph TD
+    A[User Message] --> B[ConversationSession]
+    B --> C[SingleAgentSession.execute]
+    C --> D{BudgetEnforcer.check}
+    D -->|OK| E[LLM Call]
+    D -->|COMPRESS| F[compressWithLlm] --> E
+    D -->|NUDGE| G[Inject nudge message] --> E
+    D -->|STRONG_NUDGE| H[Inject strong nudge + compress] --> E
+    D -->|TERMINATE| I[Return error: budget exhausted]
+    E --> J{Tool calls?}
+    J -->|Yes| K[Execute tools]
+    K --> L{delegate_task?}
+    L -->|Yes| M[Spawn WorkerSession<br/>fresh context, scoped tools]
+    L -->|No| N[Normal tool execution]
+    M --> O[Worker result] --> C
+    N --> C
+    J -->|No| P[Final response to user]
+    style A fill:#4ec9b0,color:#000
+    style P fill:#4ec9b0,color:#000
+    style I fill:#f44747,color:#fff
+    style M fill:#c586c0,color:#000
+        </div>
+
+        <h3>Tool Categories (52 tools)</h3>
+        <div class="mermaid">
+graph LR
+    subgraph Core [Core - Always Active]
+        read_file
+        edit_file
+        search_code
+        run_command
+        diagnostics
+        delegate_task
+        think
+    end
+    subgraph IDE [IDE Intelligence]
+        run_inspections
+        refactor_rename
+        compile_module
+        run_tests
+    end
+    subgraph Integration [Enterprise Integration]
+        jira_tools[Jira: 6 tools]
+        bamboo_tools[Bamboo: 5 tools]
+        sonar_tools[Sonar: 6 tools]
+        bitbucket_tools[Bitbucket: 1 tool]
+    end
+    subgraph Planning [Planning &amp; Memory]
+        create_plan
+        ask_questions
+        save_memory
+        activate_skill
+    end
+    style Core fill:#22C55E20,stroke:#22C55E
+    style IDE fill:#F59E0B20,stroke:#F59E0B
+    style Integration fill:#A855F720,stroke:#A855F7
+    style Planning fill:#89b4fa20,stroke:#89b4fa
+        </div>
+
+        <h3>Three-Layer Plan Persistence</h3>
+        <div class="mermaid">
+graph TD
+    A[LLM calls create_plan] --> B[PlanManager.submitPlan]
+    B --> C[Layer 1: plan.json on disk]
+    B --> D[Layer 2: planAnchor in context<br/>compression-proof]
+    B --> E[Layer 3: JCEF plan card + editor tab]
+    F[LLM calls update_plan_step] --> G[Update all 3 layers]
+    G --> C
+    G --> D
+    G --> E
+    style C fill:#22C55E20,stroke:#22C55E
+    style D fill:#89b4fa20,stroke:#89b4fa
+    style E fill:#F59E0B20,stroke:#F59E0B
+        </div>
+
+        <h3>Skill System</h3>
+        <div class="mermaid">
+graph TD
+    A[SKILL.md files] --> B[SkillRegistry.scan]
+    B --> C[Descriptions in system prompt]
+    D[User types /skill-name] --> E[AgentController intercept]
+    F[LLM calls activate_skill] --> E
+    G[Toolbar dropdown click] --> E
+    E --> H[SkillManager.activateSkill]
+    H --> I[skillAnchor injected into context]
+    H --> J[Banner shown in chat UI]
+    H --> K[preferredTools applied]
+    style A fill:#c586c020,stroke:#c586c0
+    style I fill:#89b4fa20,stroke:#89b4fa
+        </div>
+
+        <h3>Budget Enforcement &amp; Context Compression</h3>
+        <table>
+            <tr><th>Threshold</th><th>Action</th></tr>
+            <tr><td>50% token budget</td><td>Soft nudge injected into next message</td></tr>
+            <tr><td>70% token budget</td><td>Context compressed via LLM summarization; plan/skill anchors preserved</td></tr>
+            <tr><td>85% token budget</td><td>Strong nudge + forced compression</td></tr>
+            <tr><td>95% token budget</td><td>Session terminated with error</td></tr>
+        </table>
+
+        <h3>Worker Delegation</h3>
+        <p>The <code>delegate_task</code> tool spawns a <code>WorkerSession</code> with fresh context, a scoped tool subset, and its own budget. Workers cannot delegate further (single-depth). Results are summarized and returned to the parent session.</p>
+
+        <h3>Multimodal Routing &mdash; BrainRouter (Phase 6)</h3>
+        <p>The agent loop routes the LLM call through <code>BrainRouter</code>, which implements <code>LlmBrain</code> and dispatches per turn:</p>
+        <table>
+            <tr><th>Condition</th><th>Backend</th></tr>
+            <tr><td>No image parts</td><td><code>OpenAiCompatBrain</code> &mdash; existing path, fully transparent</td></tr>
+            <tr><td>Image parts AND no tools</td><td><code>SourcegraphCompletionsStreamClient</code> on <code>/.api/completions/stream</code></td></tr>
+            <tr><td>Image parts AND tools</td><td>Two-step workaround (vision-summarize on /stream &rarr; tools call on /chat/completions)</td></tr>
+        </table>
+        <p>The gateway silently drops the <code>tools</code> field on <code>/.api/completions/stream</code>, so we cannot just migrate everything to the stream endpoint. Conversely, <code>/.api/llm/chat/completions</code> doesn't accept <code>image_url</code> content parts &mdash; hence the routing rule.</p>
+        <p>Successful two-step turns flag the most recent assistant <code>UiMessage</code> with <code>analyzedImageBadge=true</code> so the React webview renders the &ldquo;&#x1F4F7; image analyzed&rdquo; strip. Phase 7 followup F-P6-3 added a <code>turnStartTs</code> recency guard so the badge never lands on a previous turn's text. Per-session isolation: <code>AttachmentStore</code> is constructed per-session in <code>AgentService.wrapBrainWithRouter()</code>; recycled/fallback brains receive a fresh router pointed at the SAME session dir.</p>
+
+        <h3>ModelCatalogService &amp; Vision-Aware Fallback</h3>
+        <p>The shared <code>ModelCatalogService</code> (in <code>:core</code>) reads <code>/.api/modelconfig/supported-models.json</code> at session start and exposes <code>getContextWindow()</code>, <code>supportsVision()</code>, <code>supportsTools()</code>, <code>getStatus()</code>. <code>SharedCatalogHolder</code> caches it keyed on <code>sgUrl</code> (Phase 7 followup F-P6FU-2 dropped the dead <code>tokenProvider</code> half of the original cache key); a warm-up coroutine fetches the catalog as soon as the holder constructs.</p>
+        <p>When the in-flight payload has image parts, the L2 tier-escalation path skips non-vision-capable models in the chain:</p>
+        <ul>
+            <li><strong>L2 tier escalation</strong> (Phase 7 followup F-P6FU-3, when same-tier recycles &ge; MAX) filters chain candidates using <code>catalog.supportsVision()</code> directly, escalating past any non-vision model.</li>
+        </ul>
+        <p>If no vision-capable model remains in the chain, L2 surfaces a user-visible &ldquo;no vision-capable fallback available, retry on primary or remove image&rdquo; error and aborts. Pinned by <code>AgentLoopVisionFallbackTest</code>.</p>
+        <p><em>Note (Phase 6f, audit agent-runtime:F-20):</em> the eager cross-model L1 fallback (<code>ModelFallbackManager</code> + <code>fallbackChainForVision()</code>) was removed. Same-model brain recycle (L1-recycle) plus L2 tier escalation are now the sole automatic recovery layers.</p>
+
+        <h3>Native Anthropic Provider &mdash; Structured Fidelity (Phase 4a / 4b-B)</h3>
+        <p><code>AgentSettings.llmProvider="anthropic"</code> swaps the Sourcegraph back-end for <code>AnthropicDirectBrain</code> (Phase 4a), which calls <code>api.anthropic.com</code> directly (structured <code>tools:[]</code>/<code>tool_use</code>, top-level <code>system</code>, adaptive thinking, inline base64 images). <code>BrainFactory.create()</code> resolves the provider exclusively; the native path skips <code>BrainRouter</code> and pairs the loop with <code>AnthropicNativeProtocol</code> (<code>presentTools&rarr;null</code>, so tools live only in the wire <code>tools:[]</code> field, never also in the prompt).</p>
+        <p><strong>Phase 4b-B</strong> made the native path speak Anthropic's structured wire end-to-end instead of round-tripping tool calls through XML:</p>
+        <ul>
+            <li><strong>Dispatch.</strong> <code>AnthropicSseParser</code> accumulates prose / thinking(+signature|redacted) / <code>tool_use</code>(id,name,inputJson) blocks; the brain maps <code>tool_use</code> &rarr; <code>ChatMessage.toolCalls</code> (dispatched by the loop's <strong>Case A</strong>), sets <code>content</code> to prose only, and stamps <code>protocol="native"</code> carrying <code>toolUseBlocks</code>/<code>thinkingBlocks</code>.</li>
+            <li><strong>Persistence &amp; resume.</strong> Native turns persist as real <code>ContentBlock.Thinking</code>/<code>RedactedThinking</code>/<code>tool_use</code>/<code>ToolResult</code> blocks with <code>ApiMessage.protocol="native"</code> (via <code>AgentLoop.buildApiContentBlocks</code>). <code>ApiMessage.toChatMessage(nativeActive)</code> rehydrates the typed blocks on the native provider, or <strong>down-converts</strong> (<code>tool_use</code>&rarr;inline XML, <code>tool_result</code>&rarr;role="tool" text, thinking dropped) when a native turn is resumed under Sourcegraph. Default <code>nativeActive=false</code> keeps SG session byte-identity.</li>
+            <li><strong>Request mapper (<code>core/ai/anthropic/AnthropicRequestMapper</code>).</strong> Structured emission order thinking&rarr;text&rarr;<code>tool_use</code>; general same-role coalescing merges parallel <code>tool_result</code>s into one user turn; <code>is_error</code> flows through; thinking is replayed byte-identical with its signature. Prompt-cache <code>cache_control</code> breakpoints: #1 system block (4a), #2 conversation tail, #3 a 20-block lookback with a churn guard (placed only when the latest turn added &ge;15 blocks AND total blocks exceed <code>CACHE_LOOKBACK_GUARD=20</code>).</li>
+            <li><strong>Stop-reasons.</strong> <code>max_tokens</code>&rarr;<code>length</code> (output-length recovery), <code>model_context_window_exceeded</code> (a 200 stop_reason, not an HTTP error)&rarr;bounded compaction+resend, <code>refusal</code> surfaced from <code>stop_details</code> and <strong>never retried</strong>, <code>pause_turn</code> bounded to 3 re-sends.</li>
+            <li><strong>Usage.</strong> input / output / cache-read / cache-creation tokens parsed from <code>message_start</code>+<code>message_delta</code> (<code>promptTokens=input_tokens</code> only); per-model pricing from <code>core/&hellip;/pricing.json</code> (adds <code>claude-opus-4-8</code>, <code>claude-fable-5</code>).</li>
+            <li><strong>Context management.</strong> Dedup and summarization are provider-aware: on resumed native turns <code>deduplicateFileReads</code> rewrites <code>toolResultBlocks</code> (not just text) so the collapse reaches the wire, and <code>pruneTrailingEmptyAssistants</code> is thinking-aware so a thinking-only turn is not dropped.</li>
+        </ul>
+        <p>Offline coverage: the <code>:mock-server</code> Anthropic engine (port 8580) replays native SSE (tool_use / parallel / thinking / redacted / refusal / stop-reason). Spec: <code>docs/superpowers/plans/2026-07-05-plugin-split-phase4b-b-native-fidelity.md</code>.</p>
+
+        <h3>Phase 7 Picker &amp; Usage Indicator</h3>
+        <p>The model picker dropdown gains a per-row capacity strip (<code>132K context &middot; 18K per-message</code>) and a capability badge strip (&#x1F441; vision &middot; &#x1F527; tools &middot; &#x1F9E0; reasoning &middot; &#x26A0; deprecated). Data flows from <code>ModelCatalogService</code> through <code>AgentController.loadModelList</code> into the Kotlin&rarr;JS <code>updateModelList</code> bridge call. <code>&lt;ModelPickerRow&gt;</code> defends against undefined for each new field so legacy payloads still render.</p>
+        <p>The chat input's <code>&lt;UsageIndicator&gt;</code> polls <code>window.workflowAgent.getContextUsage()</code> every 1s and renders <code>context: 23K / 132K used (17%)</code> with color thresholds (gray <50%, amber 50-80%, red &gt;80%). The bridge query reads <code>(used, max)</code> from the active <code>ContextManager.currentInputTokens()</code> + <code>maxInputTokensFor(modelRef)</code>.</p>
+
+        <h3>Research Sub-agent</h3>
+        <p>The bundled <code>research</code> sub-agent persona (<code>agent/src/main/resources/agents/research.md</code>) performs thorough external research using <code>web_fetch</code> + <code>web_search</code> only &mdash; no project-code reads, no shell, no integration tools. Each session writes a single self-contained markdown report to <code>~/.workflow-orchestrator/{proj}/agent/research/YYYY-MM-DD-{topic-slug}-{sessionIdSuffix}.md</code> and returns a file path to the parent agent rather than findings inline (keeps the parent's context clean and makes the dump re-readable across sessions). The persona body teaches a source-credibility ladder (primary / secondary / tertiary / AVOID), a citation rule (every cited URL must come from a tool result in the same session), a triangulation rule (&ge;2 sources per substantive claim or explicit single-source flag), and explicit stop conditions to prevent endless searching &mdash; mitigations for the four failure modes Anthropic published from their own multi-agent research system. <code>ResearchIndex</code> auto-maintains a <code>RESEARCH.md</code> index in the same directory; the orchestrator auto-injects this index into its system prompt (parallel to <code>MEMORY.md</code>) so future sessions can re-use prior findings. <code>PathValidator.resolveAndValidateForWrite</code> allows <code>{agentDir}/research/</code> alongside <code>{agentDir}/memory/</code> and the project root.</p>
+
+    </div>
+</details>
+
+<!-- ===== 20. TICKET TRANSITION ORCHESTRATOR ===== -->
+<details id="ticket-transition-orchestrator">
+    <summary><span class="section-num">20.</span> Ticket Transition Orchestrator</summary>
+    <div class="content">
+
+        <h3>Overview</h3>
+        <p>
+            Unified Jira status transition subsystem introduced in the
+            <a href="../../docs/superpowers/specs/2026-04-22-ticket-transition-orchestrator-design.md">Ticket Transition Orchestrator design spec</a>.
+            Replaces five previously independent transition call sites with a single orchestrated path
+            through <code>TicketTransitionServiceImpl</code>.
+        </p>
+
+        <h3>New Core Services</h3>
+        <table>
+            <tr><th>Service</th><th>Module</th><th>Purpose</th></tr>
+            <tr>
+                <td><code>TicketTransitionService</code></td>
+                <td><code>:core</code></td>
+                <td>Orchestrates GET transitions (expand=transitions.fields), required-field preflight, POST, cache invalidation, and <code>TicketTransitioned</code> event emission. 60 s TTL cache per ticket key.</td>
+            </tr>
+            <tr>
+                <td><code>JiraSearchService</code></td>
+                <td><code>:core</code></td>
+                <td>User, label, version, component, and group lookups for transition dialog widgets. Versions and components are cached 5 min per project key.</td>
+            </tr>
+        </table>
+
+        <h3>Dialog &amp; Widget Layer</h3>
+        <p>
+            <code>TicketTransitionDialog</code> (in <code>:jira/ui</code>) renders a dynamic form driven by
+            <code>FieldWidgetFactory</code>, which maps the sealed <code>FieldSchema</code> hierarchy to the
+            appropriate Swing widget. Async search fields use <code>SearchableChooser&lt;T&gt;</code> with
+            300 ms debounce backed by <code>JiraSearchService</code>.
+            <code>TransitionDialogOpener</code> is the bridge interface registered in <code>:core</code> so that
+            callers outside <code>:jira</code> (e.g. the agent tool layer) can open the dialog without a
+            compile-time dependency on <code>:jira/ui</code>.
+        </p>
+
+        <h3>Event &amp; Unified Call Sites</h3>
+        <ul>
+            <li>Event emitted on success: <code>TicketTransitioned(key, fromStatus, toStatus, transitionId)</code></li>
+            <li>5 UI callers now unified: <code>StartWorkDialog</code>, <code>BranchingService</code>, post-commit hook, agent <code>transition_ticket</code> tool, and the sprint dashboard context menu.</li>
+        </ul>
+
+        <div class="mermaid">
+graph LR
+    A[UI callers<br/>5 entry points] --> B[TicketTransitionServiceImpl]
+    B --> C[JiraApiClient<br/>GET transitions]
+    B --> D[JiraApiClient<br/>POST transition]
+    B --> E[EventBus<br/>TicketTransitioned]
+    B --> F[60s cache<br/>per ticket key]
+    E --> G[Cache invalidated]
+    style B fill:#264f78,stroke:#4ec9b0,color:#d4d4d4
+    style E fill:#c47e1a,stroke:#dcdcaa,color:#d4d4d4
+        </div>
+
+    </div>
+</details>
+
+<hr style="border-color: #333; margin-top: 40px;">
+<p style="color: #666; font-size: 12px; text-align: center;">
+    Workflow Orchestrator v0.26.0 &mdash; Architecture Documentation
+    <br>Generated from codebase analysis. Diagrams rendered by <a href="https://mermaid.js.org/">Mermaid.js</a>.
+</p>
+
+<script>
+    mermaid.initialize({
+        theme: 'dark',
+        startOnLoad: true,
+        securityLevel: 'loose',
+        flowchart: { htmlLabels: true, curve: 'basis' },
+        sequence: { useMaxWidth: true }
+    });
+</script>
+
+</body>
+</html>

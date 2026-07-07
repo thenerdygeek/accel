@@ -1,0 +1,329 @@
+package com.workflow.orchestrator.jira.service
+
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.project.Project
+import com.workflow.orchestrator.core.auth.CredentialStore
+import com.workflow.orchestrator.core.events.EventBus
+import com.workflow.orchestrator.core.events.TicketTransitioned
+import com.workflow.orchestrator.core.model.ApiResult
+import com.workflow.orchestrator.core.model.ServiceType
+import com.workflow.orchestrator.core.model.jira.MissingFieldsError
+import com.workflow.orchestrator.core.model.jira.StatusCategory
+import com.workflow.orchestrator.core.model.jira.StatusRef
+import com.workflow.orchestrator.core.model.jira.TransitionError
+import com.workflow.orchestrator.core.model.jira.TransitionInput
+import com.workflow.orchestrator.core.model.jira.TransitionMeta
+import com.workflow.orchestrator.core.model.jira.TransitionOutcome
+import com.workflow.orchestrator.core.services.ToolResult
+import com.workflow.orchestrator.core.services.jira.TicketTransitionService
+import com.workflow.orchestrator.core.settings.ConnectionSettings
+import com.workflow.orchestrator.jira.api.JiraApiClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Implements [TicketTransitionService]:
+ *
+ * - [getAvailableTransitions] with a 60-second TTL cache per ticket key.
+ * - [prepareTransition] — validates the requested transition exists; [executeTransition]
+ *   performs required-field preflight, POSTs the transition, invalidates the cache,
+ *   and emits [TicketTransitioned] on the bus.
+ *
+ * All transitions go through the [com.workflow.orchestrator.core.services.jira.TransitionDialogOpener]
+ * dialog — the silent-transition path was removed in the unified-transition-UX redesign so
+ * every state mutation requires explicit user confirmation with the per-transition field schema.
+ *
+ * Cache invalidation is event-driven: a [TicketTransitioned] event on the shared bus
+ * (e.g. emitted by this service itself or by a post-commit hook) removes the cached
+ * entry so the next call fetches fresh transitions from the API.
+ *
+ * Registered as a project service in plugin.xml.  The platform-invoked
+ * constructor pulls [JiraApiClient] from [JiraServiceImpl] and [EventBus] from the
+ * project's service container so that no duplicate HTTP clients are created.
+ * The `cs: CoroutineScope` parameter is injected by the IntelliJ Platform 2024.1+
+ * service container and is cancelled automatically on project close.
+ */
+@Service(Service.Level.PROJECT)
+class TicketTransitionServiceImpl(
+    private val api: JiraApiClient,
+    private val eventBus: EventBus,
+    /**
+     * Scope used for the EventBus subscriber coroutine.
+     * The IntelliJ Platform injects a project-scoped [CoroutineScope] for the
+     * primary `(Project, CoroutineScope)` constructor so that the subscriber is
+     * cancelled when the project closes.  Tests provide their own [TestScope].
+     */
+    private val cs: CoroutineScope,
+    /** Injectable clock for deterministic tests. */
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) : TicketTransitionService {
+
+    /**
+     * Secondary constructor used by the IntelliJ platform service container.
+     * Builds [JiraApiClient] directly from [ConnectionSettings] and [CredentialStore]
+     * (mirroring [JiraSearchServiceImpl.createClient]) to avoid coupling to the
+     * [JiraServiceImpl] concrete class.
+     * `cs` is the platform-injected coroutine scope tied to the project lifecycle.
+     */
+    constructor(project: Project, cs: CoroutineScope) : this(
+        api = buildClient(),
+        eventBus = project.getService(EventBus::class.java),
+        cs = cs,
+    )
+
+    companion object {
+        /**
+         * Constructs a [JiraApiClient] from current [ConnectionSettings] and [CredentialStore].
+         * Extracted as a companion function so it can be called in a constructor-delegation
+         * expression without referencing `this`.
+         */
+        private fun buildClient(): JiraApiClient {
+            val url = ConnectionSettings.getInstance().state.jiraUrl.orEmpty().trimEnd('/')
+            val credentialStore = CredentialStore()
+            return JiraApiClient(
+                baseUrl = url,
+                tokenProvider = { credentialStore.getToken(ServiceType.JIRA) }
+            )
+        }
+    }
+
+    private val log = Logger.getInstance(TicketTransitionServiceImpl::class.java)
+
+    // ── Cache ────────────────────────────────────────────────────────────────
+
+    private data class CacheEntry(val value: List<TransitionMeta>, val expiresAt: Long)
+
+    private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val ttlMs = 60_000L
+
+    // ── EventBus subscriber ──────────────────────────────────────────────────
+
+    init {
+        cs.launch {
+            eventBus.events.collect { event ->
+                if (event is TicketTransitioned) {
+                    log.debug("[TicketTransition] Cache invalidated for ${event.key} (TicketTransitioned event)")
+                    cache.remove(event.key)
+                }
+            }
+        }
+    }
+
+    // ── Interface ────────────────────────────────────────────────────────────
+
+    /**
+     * Returns all Jira transitions available from the ticket's current status.
+     * Results are cached for [ttlMs] (60 s) per ticket key.  The cache is
+     * invalidated when a [TicketTransitioned] event is received on the bus.
+     */
+    override suspend fun getAvailableTransitions(ticketKey: String): ToolResult<List<TransitionMeta>> {
+        val now = clock()
+        cache[ticketKey]?.takeIf { it.expiresAt > now }?.let { entry ->
+            log.debug("[TicketTransition] Cache hit for $ticketKey")
+            return ToolResult.success(
+                data = entry.value,
+                summary = "Transitions for $ticketKey (cached): ${entry.value.joinToString(", ") { "${it.name} (id=${it.id})" }}"
+            )
+        }
+
+        return when (val result = api.getTransitions(ticketKey)) {
+            is ApiResult.Success -> {
+                val transitions = result.data
+                cache[ticketKey] = CacheEntry(transitions, now + ttlMs)
+                log.debug("[TicketTransition] Fetched ${transitions.size} transitions for $ticketKey")
+                val listing = if (transitions.isEmpty()) "none"
+                              else transitions.joinToString(", ") { "${it.name} (id=${it.id})" }
+                ToolResult.success(
+                    data = transitions,
+                    summary = "Transitions for $ticketKey: $listing"
+                )
+            }
+            is ApiResult.Error -> {
+                log.warn("[TicketTransition] Failed to fetch transitions for $ticketKey: ${result.message}")
+                ToolResult(
+                    data = emptyList(),
+                    summary = "Error fetching transitions for $ticketKey: ${result.message}",
+                    isError = true,
+                    hint = "Use getTicket first to verify the ticket exists and Jira is reachable."
+                )
+            }
+        }
+    }
+
+    /**
+     * Verifies that [transitionId] appears in the list of transitions currently
+     * available for [ticketKey].  Returns the matching [TransitionMeta] so that
+     * callers can inspect required fields before calling [executeTransition].
+     *
+     * Returns an error if [getAvailableTransitions] fails or if [transitionId] is
+     * not in the list (i.e. the ticket is in a state that does not allow it).
+     */
+    override suspend fun prepareTransition(
+        ticketKey: String,
+        transitionId: String
+    ): ToolResult<TransitionMeta> {
+        val all = getAvailableTransitions(ticketKey)
+        if (all.isError) {
+            return ToolResult(
+                data = sentinel(),
+                summary = all.summary,
+                isError = true,
+                hint = all.hint,
+                payload = all.payload
+            )
+        }
+        val meta = all.data!!.firstOrNull { it.id == transitionId }
+        return if (meta != null) {
+            ToolResult.success(
+                data = meta,
+                summary = "Transition ${meta.name} (id=${meta.id}) is available for $ticketKey"
+            )
+        } else {
+            ToolResult(
+                data = sentinel(),
+                summary = "Transition $transitionId not available for $ticketKey from its current status. " +
+                    "Available: ${all.data!!.joinToString(", ") { "${it.name}(${it.id})" }.ifEmpty { "none" }}",
+                isError = true,
+                hint = "Call getAvailableTransitions to see which transitions are currently valid."
+            )
+        }
+    }
+
+    /**
+     * Executes a Jira transition with optional field values and comment.
+     *
+     * Pre-flight checks (in order):
+     * 1. Validates the transition is available ([prepareTransition]).
+     * 2. Checks that all required screen fields in [TransitionMeta.fields] are provided
+     *    in [TransitionInput.fieldValues]; returns [TransitionError.MissingFields] if not.
+     * 3. POSTs [transitionIssue] to the Jira API.
+     * 4. On success: removes the cache entry and emits [TicketTransitioned].
+     */
+    override suspend fun executeTransition(
+        ticketKey: String,
+        input: TransitionInput
+    ): ToolResult<TransitionOutcome> {
+        // Step 1: validate transition exists
+        val prep = prepareTransition(ticketKey, input.transitionId)
+        if (prep.isError) {
+            return ToolResult(
+                data = outcomeError(ticketKey),
+                summary = prep.summary,
+                isError = true,
+                hint = prep.hint,
+                payload = prep.payload
+            )
+        }
+        val meta = prep.data!!
+
+        // Step 2: required-field preflight
+        val missing = meta.fields.filter { it.required && input.fieldValues[it.id] == null }
+        if (missing.isNotEmpty()) {
+            val err = MissingFieldsError(
+                transitionId = meta.id,
+                transitionName = meta.name,
+                fields = missing,
+                guidance = "Call ask_followup_question for each missing field, then retry with fields={...}."
+            )
+            log.warn("[TicketTransition] Missing required fields for $ticketKey transition ${meta.id}: ${missing.map { it.id }}")
+            return ToolResult(
+                data = outcomeError(ticketKey),
+                summary = "missing_required_fields: transition '${meta.name}' requires: ${missing.joinToString(", ") { it.name }}",
+                isError = true,
+                hint = err.guidance,
+                payload = TransitionError.MissingFields(err)
+            )
+        }
+
+        // Step 3: best-effort fetch of current status for the event payload
+        val fromStatus = fetchCurrentStatus(ticketKey)
+
+        // Step 4: POST
+        return when (val result = api.transitionIssue(ticketKey, input)) {
+            is ApiResult.Success -> {
+                cache.remove(ticketKey)
+                eventBus.emit(TicketTransitioned(ticketKey, fromStatus, meta.toStatus, meta.id))
+                log.info("[TicketTransition] Transitioned $ticketKey via ${meta.name} (${meta.id})")
+                val outcome = TransitionOutcome(
+                    key = ticketKey,
+                    fromStatus = fromStatus,
+                    toStatus = meta.toStatus,
+                    transitionId = meta.id,
+                    appliedFields = input.fieldValues
+                )
+                ToolResult.success(
+                    data = outcome,
+                    summary = "Transitioned $ticketKey: '${fromStatus.name}' → '${meta.toStatus.name}' via '${meta.name}'."
+                )
+            }
+            is ApiResult.Error -> {
+                log.warn("[TicketTransition] Transition failed for $ticketKey (${meta.id}): ${result.message}")
+                ToolResult(
+                    data = outcomeError(ticketKey),
+                    summary = "Transition '${meta.name}' failed for $ticketKey: ${result.message}",
+                    isError = true,
+                    hint = "Check that the transition is still valid and required fields are satisfied.",
+                    payload = TransitionError.InvalidTransition(result.message)
+                )
+            }
+        }
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /**
+     * Best-effort fetch of the current ticket status for the [TicketTransitioned] event.
+     * Falls back to a sentinel [StatusRef] when the API call fails, so that the transition
+     * itself is not blocked by a secondary read failure.
+     */
+    private suspend fun fetchCurrentStatus(ticketKey: String): StatusRef {
+        return try {
+            when (val r = api.getIssue(ticketKey)) {
+                is ApiResult.Success -> {
+                    val s = r.data.fields.status
+                    val category = when (s.statusCategory?.key?.lowercase()) {
+                        "new" -> StatusCategory.TO_DO
+                        "indeterminate" -> StatusCategory.IN_PROGRESS
+                        "done" -> StatusCategory.DONE
+                        else -> StatusCategory.UNKNOWN
+                    }
+                    StatusRef(id = s.id ?: "?", name = s.name, category = category)
+                }
+                is ApiResult.Error -> {
+                    log.debug("[TicketTransition] Could not fetch current status for $ticketKey: ${r.message} — using sentinel")
+                    sentinelStatus()
+                }
+            }
+        } catch (t: Throwable) {
+            log.debug("[TicketTransition] Exception fetching current status for $ticketKey — using sentinel", t)
+            sentinelStatus()
+        }
+    }
+
+    /** Sentinel returned when the current status cannot be fetched. */
+    private fun sentinelStatus() = StatusRef("?", "?", StatusCategory.UNKNOWN)
+
+    /**
+     * Minimal sentinel [TransitionMeta] used as the [ToolResult.data] placeholder
+     * in error cases where a real [TransitionMeta] is unavailable.
+     * Callers that check [ToolResult.isError] will never consume this value.
+     */
+    private fun sentinel(): TransitionMeta = TransitionMeta(
+        id = "",
+        name = "",
+        toStatus = sentinelStatus(),
+        hasScreen = false,
+        fields = emptyList()
+    )
+
+    /** Sentinel [TransitionOutcome] used as placeholder in error results. */
+    private fun outcomeError(ticketKey: String): TransitionOutcome = TransitionOutcome(
+        key = ticketKey,
+        fromStatus = sentinelStatus(),
+        toStatus = sentinelStatus(),
+        transitionId = "",
+        appliedFields = emptyMap()
+    )
+}
