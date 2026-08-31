@@ -117,7 +117,7 @@ dependencies {
     // Tika's `tika-parser-microsoft-module` (kept) ships HSLFExtractor/ExcelExtractor.HSSFListener/
     // OfficeParser which hard-reference poi-scratchpad classes during ServiceLoader registration.
     // Excluding it triggers NoClassDefFoundError at TikaConfig construction (same trap as jackcess).
-    implementation("org.apache.poi:poi-ooxml:5.4.1") {
+    implementation("org.apache.poi:poi-ooxml:5.5.1") {
         // Keep log4j-api — POI 5.x replaced POILogFactory with direct
         // `org.apache.logging.log4j.LogManager.getLogger(...)` calls (~599 references in
         // poi-5.4.1.jar alone). Excluding it produces NoClassDefFoundError at first POI
@@ -143,7 +143,7 @@ dependencies {
     // do NOT bundle log4j-core (~1.8 MB) — the adapter replaces it as the SPI provider. SLF4J
     // is excluded transitively because the IntelliJ Platform already provides it; bundling a
     // second copy would trigger LinkageError under the plugin classloader.
-    implementation("org.apache.logging.log4j:log4j-to-slf4j:2.24.3") {
+    implementation("org.apache.logging.log4j:log4j-to-slf4j:2.26.1") {
         exclude(group = "org.slf4j")
     }
 
